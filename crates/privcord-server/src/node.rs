@@ -98,9 +98,33 @@ impl SignedCapabilities {
     }
 }
 
+/// Format an HTTPS origin and a separately obtained pin for provisioning a client.
+pub fn bootstrap_link(base: &str, pinned_key: &str) -> Result<String, String> {
+    let invalid = || {
+        "a bootstrap link needs an HTTPS origin without credentials, a path, query or fragment"
+            .to_owned()
+    };
+    let url = base.parse::<hyper::Uri>().map_err(|_| invalid())?;
+    let origin = url.authority().ok_or_else(invalid)?;
+    if url.scheme_str() != Some("https")
+        || url.path() != "/"
+        || url.query().is_some()
+        || origin.as_str().contains('@')
+        || base.contains(['#', '\\'])
+    {
+        return Err(invalid());
+    }
+    let pinned_key = pinned_key.to_ascii_lowercase();
+    if crate::nostr::event::unhex::<32>(&pinned_key).is_none() {
+        return Err("the pinned server key must be 64 hexadecimal characters".into());
+    }
+    Ok(format!("https://{origin}/#privcord-node={pinned_key}"))
+}
+
 /// Query a configured node and return its advertised roles after verifying the pinned identity.
 pub async fn inspect(base: &str, pinned_key: &str) -> Result<SignedCapabilities, String> {
-    if crate::nostr::event::unhex::<32>(pinned_key).is_none() {
+    let pinned_key = pinned_key.to_ascii_lowercase();
+    if crate::nostr::event::unhex::<32>(&pinned_key).is_none() {
         return Err("the pinned server key must be 64 hexadecimal characters".into());
     }
     let base = base.trim_end_matches('/');
@@ -127,7 +151,7 @@ pub async fn inspect(base: &str, pinned_key: &str) -> Result<SignedCapabilities,
     let body = crate::peers::get_capabilities(&url).await?;
     let reply: SignedCapabilities = serde_json::from_slice(&body)
         .map_err(|_| "invalid or unsupported node capability reply")?;
-    if !reply.verify(pinned_key, &nonce) {
+    if !reply.verify(&pinned_key, &nonce) {
         return Err("node capability proof did not match the pinned identity and challenge".into());
     }
     Ok(reply)
@@ -137,6 +161,28 @@ pub async fn inspect(base: &str, pinned_key: &str) -> Result<SignedCapabilities,
 mod tests {
     use super::*;
     use std::net::Ipv4Addr;
+
+    #[test]
+    fn bootstrap_links_include_the_pin_and_only_allow_an_https_origin() {
+        let key = "AB".repeat(32);
+        assert_eq!(
+            bootstrap_link("https://relay.example:8443", &key).ok(),
+            Some(format!(
+                "https://relay.example:8443/#privcord-node={}",
+                "ab".repeat(32)
+            )),
+        );
+        for invalid in [
+            "http://relay.example",
+            "https://user@relay.example",
+            "https://relay.example/path",
+            "https://relay.example/?query",
+            "https://relay.example/#fragment",
+        ] {
+            assert!(bootstrap_link(invalid, &key).is_err(), "{invalid}");
+        }
+        assert!(bootstrap_link("https://relay.example", "wrong").is_err());
+    }
 
     #[test]
     fn probe_budget_limits_requests_and_address_state_until_next_minute() {

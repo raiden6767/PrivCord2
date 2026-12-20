@@ -151,6 +151,17 @@ object MyServer {
         }
     }
 
+    private val bootstrapPattern = Regex("""^(https://[^/?#@\\\s]+)/?#privcord-node=([0-9a-fA-F]{64})$""")
+
+    /** The URL fragment carries the expected public key and stays on the device. */
+    private fun bootstrapAddress(input: String): Pair<String, String>? {
+        if (!input.contains("#privcord-node", ignoreCase = true)) return null
+        val match = bootstrapPattern.matchEntire(input.trim()) ?: throw MyServerException(
+            "Use an HTTPS bootstrap address with a valid server public key.", MyServerException.Kind.INVALID,
+        )
+        return match.groupValues[1] to match.groupValues[2].lowercase()
+    }
+
     /** Plain http is for this machine and private networks only: a token must never cross the internet unencrypted. */
     fun isPrivateHost(base: String): Boolean {
         val host = base.replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "").replace(Regex(":\\d+$"), "").trim('[', ']').lowercase()
@@ -193,10 +204,15 @@ object MyServer {
 
     fun discover(
         input: String, token: String, fetch: Fetch, now: Long = System.currentTimeMillis(),
-        pinned: String = "", capabilitiesRequired: Boolean = false,
+        pinned: String = "", capabilitiesRequired: Boolean = false, configuredBase: String? = null,
     ): Pair<SavedServer, ServerInfo> {
+        val bootstrap = bootstrapAddress(input)
+        if (bootstrap != null && pinned.isNotEmpty() && bootstrap.second != pinned) {
+            throw changed("This bootstrap address specifies a different key from the saved server.")
+        }
+        val expectedKey = bootstrap?.second ?: pinned
         // The app does not allow unencrypted traffic at all (usesCleartextTraffic is off), so only https is tried.
-        val all = candidates(input)
+        val all = candidates(bootstrap?.first ?: configuredBase ?: input)
         val tries = all.filter { it.startsWith("https://") }
         if (all.isNotEmpty() && tries.isEmpty()) {
             throw MyServerException("This app only connects to servers over https. Give the server a certificate (see its README) and use an https address.", MyServerException.Kind.INVALID)
@@ -210,8 +226,8 @@ object MyServer {
                 if (about.optString("name") != "privcord-server") {
                     throw MyServerException("That address answers, but it is not a PrivCord server.", MyServerException.Kind.NOT_PRIVCORD)
                 }
-                val identity = checkIdentity(fetch, base, pinned)
-                val roles = checkCapabilities(fetch, base, identity, about.opt("capability_proof_version"), capabilitiesRequired)
+                val identity = checkIdentity(fetch, base, expectedKey)
+                val roles = checkCapabilities(fetch, base, identity, about.opt("capability_proof_version"), capabilitiesRequired || bootstrap != null)
                 val requiresToken = roles?.getBoolean("requires_token") ?: about.optBoolean("requires_token", false)
                 if (requiresToken && token.isEmpty()) {
                     throw MyServerException("This server needs an access token. Ask the person who runs it.", MyServerException.Kind.NEEDS_TOKEN)
@@ -230,7 +246,7 @@ object MyServer {
                     val ttl = t.optLong("ttl", 3600L).takeIf { s -> s > 0 } ?: 3600L
                     ServerTurn(urls, user, cred, now + ttl * 1000)
                 } else null
-                val saved = SavedServer(base, token, base.replaceFirst(Regex("^https?://"), ""), identity.key.ifEmpty { pinned }, roles != null)
+                val saved = SavedServer(base, token, base.replaceFirst(Regex("^https?://"), ""), identity.key.ifEmpty { expectedKey }, roles != null)
                 return saved to ServerInfo(
                     turn?.let { stunFromTurn(it.urls) } ?: emptyList(), turn, now, null, identity,
                     capabilitiesVerified = roles != null, relay = roles?.getBoolean("relay") ?: true,

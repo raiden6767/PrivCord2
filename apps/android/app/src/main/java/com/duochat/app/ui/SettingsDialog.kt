@@ -1287,7 +1287,7 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
         DuoTextField(
             value = address,
             onValueChange = { address = it },
-            label = { Text("Server address") },
+            label = { Text("Server address or bootstrap link") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1320,8 +1320,9 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
                     val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         runCatching {
                             com.duochat.app.data.MyServer.discover(
-                                prior?.base ?: input, suppliedToken, com.duochat.app.data.MyServer::httpGet,
+                                input, suppliedToken, com.duochat.app.data.MyServer::httpGet,
                                 pinned = prior?.key.orEmpty(), capabilitiesRequired = prior?.capabilitiesRequired == true,
+                                configuredBase = prior?.base,
                             )
                         }
                     }
