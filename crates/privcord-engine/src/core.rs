@@ -141,6 +141,8 @@ const IDLE_RELAY_RETRY_MS: i64 = 60_000;
 const LINK_HANDSHAKE_MS: i64 = 20_000;
 /// Initial wait for a text delivery receipt.
 pub const RETRY_AFTER_MS: i64 = 20_000;
+/// Maximum pending recipient deliveries admitted by new sends on this device.
+pub const MAX_OUTBOX_ENTRIES: usize = 4_096;
 const MAX_TEXT_RETRY_AFTER_MS: i64 = 120_000;
 
 /// Space repeated retries without consuming session entropy.
@@ -620,7 +622,7 @@ impl Core {
         self.channel_subscribed.clear();
         self.channel_people.clear();
         self.groups = None;
-        self.load_keys();
+        self.load_keys()?;
         self.move_legacy_ids()?;
         for stored in self.ports.storage.contacts()? {
             if let Some(contact) = ContactCard::decode(&stored.card).filter(|c| c.uid == stored.uid)
@@ -649,8 +651,8 @@ impl Core {
         }
         self.deleted = self.ports.storage.deleted()?.into_iter().collect();
         self.load_muted()?;
-        self.load_prefs();
-        self.load_transfer_preferences();
+        self.load_prefs()?;
+        self.load_transfer_preferences()?;
         self.group_only = self
             .ports
             .storage
@@ -1899,6 +1901,13 @@ impl Core {
         MessageId::new(format!("{}-{random}", author_tag(&own))).map_err(|_| ErrorCode::Crypto)
     }
 
+    fn require_outbox_room(&self, additional: usize) -> Result<(), ErrorCode> {
+        if additional > MAX_OUTBOX_ENTRIES.saturating_sub(self.outbox.len()) {
+            return Err(ErrorCode::OutboxFull);
+        }
+        Ok(())
+    }
+
     /// Write a message to someone. It is stored with its outbox entry in one atomic step, so a crash can never lose it
     /// or leave it half-recorded; it is then sent as soon as the link is up.
     pub fn send_message(
@@ -1926,6 +1935,7 @@ impl Core {
         if !to_self && !self.may_start_direct(peer) {
             return Err(ErrorCode::DirectNotAllowed);
         }
+        self.require_outbox_room(usize::from(!to_self))?;
         let reply = match reply_to {
             None => None,
             Some(id) => {
@@ -2035,6 +2045,14 @@ impl Core {
             .filter(|o| o.recipient == who && o.next_try_ms <= now)
             .cloned()
             .collect();
+        if !due.is_empty() && !self.record_before_delivery() {
+            self.diag(
+                "sync",
+                "message held until its sync record is saved",
+                "storage is unavailable; the queued message will retry",
+            );
+            return;
+        }
         for entry in due {
             let Some(row) = self.messages.meta(&entry.message_id) else {
                 continue;
@@ -2837,6 +2855,7 @@ impl Core {
             .iter()
             .filter_map(|u| UserId::new(u.as_str()).ok())
             .collect();
+        self.require_outbox_room(recipients.len())?;
         let gid = GroupId::new(group_id).map_err(|_| ErrorCode::NoSuchGroup)?;
         let reply = match reply_to {
             None => None,
@@ -2956,6 +2975,16 @@ impl Core {
                 .unwrap_or_default(),
             ConversationId::Channel(_) => return Ok(()),
         };
+        let additional = recipients
+            .iter()
+            .filter(|r| {
+                !self
+                    .outbox
+                    .iter()
+                    .any(|o| &o.message_id == id && &o.recipient == *r)
+            })
+            .count();
+        self.require_outbox_room(additional)?;
         let now = self.now();
         let entries: Vec<OutboxEntry> = recipients
             .iter()
@@ -3124,6 +3153,7 @@ impl Core {
         {
             return Err(ErrorCode::BadFile);
         }
+        self.require_outbox_room(recipients.len())?;
         let reply = match reply_to {
             None => None,
             Some(id) => {
@@ -4052,6 +4082,8 @@ impl Core {
     ) -> (Snapshot, Vec<(String, u64)>) {
         let removals = self.pending_removals();
         let sync_confirmations = self.device_sync_confirmations();
+        let media_report_times = self.sync_report_times();
+        let local_media_report = self.local_media_sync_report();
         // Safety numbers cover the account key, which every device of the account knows.
         let own = self.account.as_ref().map(|(sign, _)| sign);
         let contacts = self
@@ -4200,6 +4232,40 @@ impl Core {
                                 this_device: self.device_id.as_deref() == Some(d.id.as_str()),
                                 last_seen,
                                 sync_confirmed: sync_confirmations.get(d.id.as_str()).copied(),
+                                media_sync_enabled: if self.device_id.as_deref()
+                                    == Some(d.id.as_str())
+                                {
+                                    local_media_report.as_ref().map(|r| r.enabled)
+                                } else {
+                                    self.remote_media_sync_report(&d.id).map(|r| r.enabled)
+                                },
+                                media_pending_files: if self.device_id.as_deref()
+                                    == Some(d.id.as_str())
+                                {
+                                    local_media_report
+                                        .as_ref()
+                                        .map(|r| i64::from(r.pending_files))
+                                } else {
+                                    self.remote_media_sync_report(&d.id)
+                                        .map(|r| i64::from(r.pending_files))
+                                },
+                                media_pending_bytes: if self.device_id.as_deref()
+                                    == Some(d.id.as_str())
+                                {
+                                    local_media_report
+                                        .as_ref()
+                                        .and_then(|r| i64::try_from(r.pending_bytes).ok())
+                                } else {
+                                    self.remote_media_sync_report(&d.id)
+                                        .and_then(|r| i64::try_from(r.pending_bytes).ok())
+                                },
+                                media_reported_at: if self.device_id.as_deref()
+                                    == Some(d.id.as_str())
+                                {
+                                    Some(now)
+                                } else {
+                                    media_report_times.get(&d.id).copied()
+                                },
                                 stale: now - last_seen.unwrap_or(d.added_at)
                                     >= removal::STALE_AFTER_MS,
                                 removal_at: removals

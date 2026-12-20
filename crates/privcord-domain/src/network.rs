@@ -25,7 +25,36 @@ pub enum TransportMode {
     #[default]
     Automatic,
     BluetoothOnly,
+    OfflineOnly,
     InternetOnly,
+    BatterySaver,
+}
+
+impl TransportMode {
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "AUTOMATIC" => Self::Automatic,
+            "BLUETOOTH_ONLY" => Self::BluetoothOnly,
+            "OFFLINE_ONLY" => Self::OfflineOnly,
+            "INTERNET_ONLY" => Self::InternetOnly,
+            "BATTERY_SAVER" => Self::BatterySaver,
+            _ => Self::BluetoothOnly,
+        }
+    }
+
+    pub fn allows_internet(self) -> bool {
+        matches!(
+            self,
+            Self::Automatic | Self::InternetOnly | Self::BatterySaver
+        )
+    }
+
+    pub fn allows_lan(self) -> bool {
+        matches!(
+            self,
+            Self::Automatic | Self::OfflineOnly | Self::BatterySaver
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,15 +132,18 @@ pub fn is_ice_url(value: &str, schemes: &[&str]) -> bool {
 }
 
 impl NetworkConfig {
-    /// Tolerant: bad entries are dropped, unreadable text falls back to defaults.
+    /// Drop bad entries. Unreadable saved settings cannot enable internet or LAN.
     pub fn parse(raw: Option<&str>) -> Self {
-        let Some(raw) = raw.filter(|r| !r.is_empty()) else {
+        let Some(raw) = raw else {
             return Self::default();
         };
         let Ok(Value::Object(p)) = serde_json::from_str::<Value>(raw) else {
-            return Self::default();
+            return Self {
+                bluetooth: false,
+                transport_mode: TransportMode::BluetoothOnly,
+                ..Self::default()
+            };
         };
-
         let turn = p
             .get("turn")
             .and_then(Value::as_array)
@@ -162,11 +194,20 @@ impl NetworkConfig {
                 .collect(),
         };
 
-        let transport_mode = match p.get("transportMode").and_then(Value::as_str) {
-            Some("BLUETOOTH_ONLY") => TransportMode::BluetoothOnly,
-            Some("INTERNET_ONLY") => TransportMode::InternetOnly,
-            _ => TransportMode::Automatic,
+        let setting = match p.get("transportPolicy") {
+            None => p.get("transportMode"),
+            Some(policy) if policy.get("version").and_then(Value::as_u64) == Some(1) => {
+                Some(policy.get("mode").unwrap_or(&Value::Null))
+            }
+            Some(_) => Some(&Value::Null),
         };
+        let transport_mode = setting.map_or(TransportMode::Automatic, |value| {
+            TransportMode::from_setting(value.as_str().unwrap_or_default())
+        });
+        let invalid = setting.is_some_and(|value| {
+            transport_mode == TransportMode::BluetoothOnly
+                && value.as_str() != Some("BLUETOOTH_ONLY")
+        });
 
         let stun = match p.get("stun") {
             Some(v) if v.is_array() => str_list(Some(v))
@@ -182,7 +223,7 @@ impl NetworkConfig {
             signaling,
             store_forward: p.get("storeForward") == Some(&Value::Bool(true)),
             force_relay: p.get("forceRelay") == Some(&Value::Bool(true)),
-            bluetooth: p.get("bluetooth") != Some(&Value::Bool(false)),
+            bluetooth: !invalid && p.get("bluetooth") != Some(&Value::Bool(false)),
             transport_mode,
         }
     }
@@ -236,4 +277,62 @@ pub fn encode_turn_share(turn: &TurnServer) -> String {
     })
     .unwrap_or_default();
     format!("{TURN_SHARE_PREFIX}{}", codec::encode(json.as_bytes()))
+}
+
+#[cfg(test)]
+mod transport_policy_tests {
+    use super::{NetworkConfig, TransportMode};
+
+    #[test]
+    fn malformed_or_unsupported_saved_policy_cannot_open_network_routes() {
+        for raw in [
+            "",
+            "{broken",
+            "null",
+            "[]",
+            r#"{"transportMode":"PRIVATE_FUTURE"}"#,
+            r#"{"transportMode":null}"#,
+        ] {
+            let config = NetworkConfig::parse(Some(raw));
+            assert!(!config.transport_mode.allows_internet(), "{raw}");
+            assert!(!config.transport_mode.allows_lan(), "{raw}");
+            assert!(!config.bluetooth, "{raw}");
+        }
+        assert!(NetworkConfig::parse(None).transport_mode.allows_internet());
+        assert!(NetworkConfig::parse(Some("{}"))
+            .transport_mode
+            .allows_internet());
+    }
+
+    #[test]
+    fn versioned_offline_policy_keeps_a_restrictive_legacy_mode() {
+        let current = r#"{"transportMode":"BLUETOOTH_ONLY","transportPolicy":{"version":1,"mode":"OFFLINE_ONLY"}}"#;
+        let future =
+            r#"{"transportMode":"AUTOMATIC","transportPolicy":{"version":2,"mode":"AUTOMATIC"}}"#;
+        assert_eq!(
+            NetworkConfig::parse(Some(current)).transport_mode,
+            TransportMode::OfflineOnly
+        );
+        assert_eq!(
+            NetworkConfig::parse(Some(future)).transport_mode,
+            TransportMode::BluetoothOnly
+        );
+    }
+
+    #[test]
+    fn persisted_modes_separate_lan_discovery_from_internet_messaging() {
+        for (name, mode, internet, lan) in [
+            ("AUTOMATIC", TransportMode::Automatic, true, true),
+            ("BLUETOOTH_ONLY", TransportMode::BluetoothOnly, false, false),
+            ("OFFLINE_ONLY", TransportMode::OfflineOnly, false, true),
+            ("INTERNET_ONLY", TransportMode::InternetOnly, true, false),
+            ("BATTERY_SAVER", TransportMode::BatterySaver, true, true),
+        ] {
+            let json = format!(r#"{{"transportMode":"{name}"}}"#);
+            let parsed = NetworkConfig::parse(Some(&json));
+            assert_eq!(parsed.transport_mode, mode);
+            assert_eq!(mode.allows_internet(), internet);
+            assert_eq!(mode.allows_lan(), lan);
+        }
+    }
 }

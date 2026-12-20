@@ -34,7 +34,8 @@ export function useChatEngine(): UseChatEngine {
     // The Rust crypto checks a server's identity; an engine that cannot leaves servers unverified.
     const verify = engine.serverVerifyProof?.bind(engine);
     const fingerprint = engine.serverFingerprint?.bind(engine);
-    setIdentityChecker(verify && fingerprint ? { verify, fingerprint } : null);
+    const verifyCapabilities = engine.serverVerifyCapabilities?.bind(engine);
+    setIdentityChecker(verify && fingerprint ? { verify, fingerprint, verifyCapabilities } : null);
     return watchMyServers(() => engine.reloadNetwork());
   }, [engine]);
 

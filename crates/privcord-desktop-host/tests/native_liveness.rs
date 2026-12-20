@@ -72,3 +72,39 @@ fn a_socket_that_answers_is_kept() {
         "a healthy socket must not be replaced"
     );
 }
+
+#[test]
+fn offline_mode_suspends_configured_relays_until_automatic_resumes() {
+    let (port, seen) = server(true);
+    let s = start(port, Timing::new(200, 1_200, 60_000));
+    wait_for("automatic mode never connected", 5, || s.online());
+
+    let offline = format!(
+        r#"{{"transportMode":"BLUETOOTH_ONLY","transportPolicy":{{"version":1,"mode":"OFFLINE_ONLY"}},"signaling":[{{"kind":"relay","url":"ws://127.0.0.1:{port}"}}]}}"#
+    );
+    s.configure(&offline, None);
+    wait_for("offline mode kept signaling online", 5, || !s.online());
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+
+    let automatic =
+        format!(r#"{{"signaling":[{{"kind":"relay","url":"ws://127.0.0.1:{port}"}}]}}"#);
+    s.configure(&automatic, None);
+    wait_for("automatic mode did not reconnect", 5, || s.online());
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+}
+
+#[test]
+fn switching_to_battery_saver_keeps_an_existing_relay_socket() {
+    let (port, seen) = server(true);
+    let s = start(port, Timing::new(200, 1_200, 60_000));
+    wait_for("automatic mode never connected", 5, || s.online());
+
+    let config = format!(
+        r#"{{"transportMode":"BATTERY_SAVER","signaling":[{{"kind":"relay","url":"ws://127.0.0.1:{port}"}}]}}"#
+    );
+    s.configure(&config, None);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(s.online());
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}

@@ -47,6 +47,9 @@ enum Cmd {
         /// The pinned server identity key as 64 hexadecimal characters.
         #[arg(long)]
         key: String,
+        /// Print a pinned HTTPS bootstrap link after a successful capability check.
+        #[arg(long)]
+        bootstrap_link: bool,
     },
     /// Make a storage key (32 random bytes as 64 hex characters) in a new file, for `storage.encrypt = true`. The key is not
     /// printed. Keep the file away from the data folder and back it up: without it, encrypted data cannot be read.
@@ -231,9 +234,21 @@ fn main() -> std::process::ExitCode {
         Cmd::Init { turn, open } => init(&cli.config, turn, open),
         Cmd::Serve => rt.block_on(serve(&cli.config)),
         Cmd::Doctor => rt.block_on(doctor(&cli.config)),
-        Cmd::InspectNode { base, key } => rt.block_on(async {
+        Cmd::InspectNode {
+            base,
+            key,
+            bootstrap_link,
+        } => rt.block_on(async {
+            let link = if bootstrap_link {
+                Some(privcord_server::node::bootstrap_link(&base, &key)?)
+            } else {
+                None
+            };
             let reply = privcord_server::node::inspect(&base, &key).await?;
-            let output = serde_json::to_string_pretty(&reply).map_err(|e| e.to_string())?;
+            let output = match link {
+                Some(link) => link,
+                None => serde_json::to_string_pretty(&reply).map_err(|e| e.to_string())?,
+            };
             println!("{output}");
             Ok(())
         }),
@@ -501,9 +516,18 @@ fn admin_invite(path: &std::path::Path, name: &str, role: &str) -> Result<(), St
 
 async fn serve(path: &std::path::Path) -> Result<(), String> {
     let cfg = load(path)?;
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| format!("could not listen for SIGTERM: {e}"))?;
     privcord_server::supervise(
         cfg,
         async {
+            #[cfg(unix)]
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                _ = terminate.recv() => {},
+            }
+            #[cfg(not(unix))]
             let _ = tokio::signal::ctrl_c().await;
         },
         |running| {

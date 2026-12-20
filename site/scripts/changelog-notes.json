@@ -1,4 +1,148 @@
 {
+  "sync-gap-timer-guard": [
+    {
+      "title": "Sync gap recovery keeps its saved timers",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Gap recovery now leaves its timer state unchanged if the saved timer list cannot be read.",
+      "why": "A transient read error could reset an almost-expired recovery timer and delay healing a missing sync entry."
+    }
+  ],
+  "deferred-sync-message-index": [
+    {
+      "title": "Sync preserves messages waiting for their group history",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Sync now pauses applying account updates if its saved list of messages waiting for group membership cannot be read.",
+      "why": "Treating that list as empty could leave an earlier message unplaced even after the matching group arrives."
+    }
+  ],
+  "transfer-policy-storage-guard": [
+    {
+      "title": "File transfer controls survive storage read errors",
+      "areas": ["android", "windows", "linux"],
+      "changed": "The engine no longer assumes files may resume or use metered data when saved pause and Wi-Fi-only settings cannot be read.",
+      "why": "A temporary storage error could ignore the person's transfer limits and resume queued files unexpectedly."
+    }
+  ],
+  "preference-storage-guard": [
+    {
+      "title": "Preferences stay intact when their saved values cannot be read",
+      "areas": ["android", "windows", "linux"],
+      "changed": "The engine now reports unreadable or invalid preference data instead of loading defaults over it during startup or account sync.",
+      "why": "A temporary storage failure or damaged setting could silently reset pins, mutes, quiet hours, and media sync choices."
+    }
+  ],
+  "file-resume-index-guard": [
+    {
+      "title": "Interrupted file transfers keep their checkpoints through index errors",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Checkpoint updates, cleanup, and staged-file sweeps now pause when the saved resume index cannot be read.",
+      "why": "A temporary read failure could otherwise replace the index with an empty list and delete resumable file pieces."
+    }
+  ],
+  "media-key-storage-guard": [
+    {
+      "title": "Media sync preserves its encryption key on storage errors",
+      "areas": ["android", "windows", "linux"],
+      "changed": "The engine creates a media key only when storage confirms that no key exists; read errors and invalid values no longer replace it.",
+      "why": "Replacing a key after a transient read failure could make existing media unreadable or cause new chunks to use a different key."
+    }
+  ],
+  "device-identity-storage-guard": [
+    {
+      "title": "Linked devices keep their identity when stored keys are damaged",
+      "areas": ["android", "windows", "linux"],
+      "changed": "The engine now reports damaged device keys or device-list data instead of generating replacement keys or overwriting the list.",
+      "why": "A corrupt key read could silently create a new device identity, while a damaged device list could erase the account's linked-device record."
+    }
+  ],
+  "sync-group-projection-integrity": [
+    {
+      "title": "Sync preserves local group history when storage data is damaged",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Applying remote group events now aborts if the saved local group history cannot be decoded.",
+      "why": "An unreadable group log could otherwise be treated as empty and replaced by only the incoming events."
+    }
+  ],
+  "sync-state-serialization-guards": [
+    {
+      "title": "Sync keeps malformed account state from becoming empty updates",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Group, preference, and mute state is validated before it enters the account sync log. Unexpected key value writes are ignored instead of being treated as mute settings.",
+      "why": "Invalid saved state could previously be serialized as an empty group list, null preference, or empty mute list and then marked as consumed."
+    }
+  ],
+  "android-inbound-frame-recovery": [
+    {
+      "title": "Android resets links after terminal frame failures",
+      "areas": ["android"],
+      "changed": "After busy retries and transient retries are exhausted for an incoming chat frame, Android closes the stale peer link and tells the engine it is down.",
+      "why": "The old path could drop a frame while leaving the peer marked connected, preventing a clean reconnect."
+    }
+  ],
+  "desktop-inbound-frame-recovery": [
+    {
+      "title": "Desktop reconnects after an inbound frame failure",
+      "areas": ["windows", "linux"],
+      "changed": "If the engine cannot process an incoming Bluetooth or WebRTC frame after its busy retries, desktop closes the stale link and records a diagnostic event.",
+      "why": "Previously a terminal frame failure was swallowed while the UI continued to show the connection as live."
+    }
+  ],
+  "media-upload-read-retry": [
+    {
+      "title": "Media uploads retry when local reads fail",
+      "areas": ["android", "windows", "linux"],
+      "changed": "A queued attachment stays queued when its local bytes or encryption state cannot be read; only files storage confirms are gone are removed.",
+      "why": "A temporary storage error could previously clear the only record of a pending media upload."
+    }
+  ],
+  "android-peer-queue-limit": [
+    {
+      "title": "Android keeps stalled link queues bounded",
+      "areas": ["android"],
+      "changed": "Android limits pending frames for each peer and reports a full queue to the engine so sends can retry.",
+      "why": "A slow radio could otherwise make the background runner retain an unlimited number of outgoing frames."
+    }
+  ],
+  "desktop-peer-queue-limit": [
+    {
+      "title": "A stalled peer cannot grow the desktop send queue forever",
+      "areas": ["windows", "linux"],
+      "changed": "Desktop caps pending frames for each peer and reconnects if its data channel remains too backed up.",
+      "why": "A peer that stopped reading could make the app retain an unbounded amount of queued data and exhaust memory."
+    }
+  ],
+  "sync-startup-storage-state": [
+    {
+      "title": "Sync waits for its saved recovery state",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Sync startup now reports a storage error when its saved device list, log index, snapshot base, or delivery cursor cannot be read.",
+      "why": "Treating unavailable recovery state as empty could make a device appear to have less history than it really has."
+    }
+  ],
+  "sync-writer-cursor-recovery": [
+    {
+      "title": "Account sync protects its saved log cursor",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Sync startup now waits when the saved writer cursor cannot be read or decoded.",
+      "why": "Restarting from a guessed sequence could overwrite existing account sync entries after a storage interruption."
+    }
+  ],
+  "large-media-state-recovery": [
+    {
+      "title": "Large file transfers survive storage interruptions",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Large file sync now pauses when its saved transfer index cannot be read and keeps staged pieces until the index is available again.",
+      "why": "A transient local storage error could make a resumable transfer look finished and cause its partial data to be deleted."
+    }
+  ],
+  "media-queue-storage-recovery": [
+    {
+      "title": "Media sync keeps its queue through storage errors",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Media sync now leaves its saved upload and download queues untouched when local state cannot be read.",
+      "why": "A temporary storage error or damaged queue could previously look like an empty queue and cause pending files to be skipped."
+    }
+  ],
   "manual-code-retries": [
     {
       "title": "More reliable connections with manual codes",
@@ -2242,6 +2386,62 @@
       "areas": ["android", "windows", "linux"],
       "changed": "People you only know from a group now have a Request to chat button. The request waits up to a week; they accept or say Not them. A new setting turns requests off, and then senders are not told.",
       "why": "Group-only contacts could not become friends unless you met in person to swap invites."
+    }
+  ],
+  "a17cc39": [
+    {
+      "title": "Messages are recorded for device sync before sending",
+      "areas": ["android", "windows", "linux", "fix"],
+      "changed": "A message or file offer stays queued if the device cannot save its sync record. It is sent after that record is safely stored; other devices can catch it up when a relay or peer path is available.",
+      "why": "A fast live connection could deliver a message before the sender's device had committed its sync history."
+    }
+  ],
+  "sync-media-status": [
+    {
+      "title": "Show when media is still syncing",
+      "areas": ["android", "windows", "linux", "fix"],
+      "changed": "The linked-device history check now says plainly that it does not confirm file or voice-message downloads. Media transfer progress appears in the chat and can be paused in Privacy and data.",
+      "why": "Matching chat history can finish before large attachments arrive on every device."
+    }
+  ],
+  "device-media-readiness": [
+    {
+      "title": "See which linked devices are still waiting for media",
+      "areas": ["android", "windows", "linux", "fix"],
+      "changed": "Each linked device reports whether file sync is enabled and how many attachment downloads remain on that device. The report time is shown separately from the chat-history check.",
+      "why": "A matching chat history does not mean every device has finished downloading its files and voice messages."
+    }
+  ],
+  "media-completion-atomicity": [
+    {
+      "title": "Keep resumable media state until a file is safely stored",
+      "areas": ["android", "windows", "linux", "fix"],
+      "changed": "A completed attachment and its pending-download marker now commit together. Interrupted storage writes leave the staged pieces available for another attempt.",
+      "why": "A device could lose the pieces it needed to resume if the final file write failed."
+    }
+  ],
+  "backup-missing-media": [
+    {
+      "title": "Know when a backup is missing attachments",
+      "areas": ["android", "windows", "linux", "fix"],
+      "changed": "Backup export now tells you when this device has not downloaded an attachment, so you can let media sync finish and retry instead of saving an incomplete backup.",
+      "why": "A backup that looked successful could leave out files that were still waiting on another device."
+    }
+  ],
+  "delivery-state-meaning": [
+    {
+      "title": "Clarify what sent means",
+      "areas": ["android", "windows", "linux", "fix"],
+      "changed": "Delivery details now explain that Sent means the message was handed to a link or relay. It is not the recipient's delivery confirmation.",
+      "why": "A successful handoff can happen before any recipient device acknowledges the message."
+    }
+  ],
+  "connection-state-meaning": [
+    {
+      "title": "Explain what online connection status means",
+      "areas": ["android", "windows", "linux", "fix"],
+      "changed": "Connection settings explain that an online signaling service helps devices find one another but does not prove a live data route is available. The chat's delivery details show the actual route when connected.",
+      "why": "A working signaling service can coexist with a blocked direct connection or unavailable TURN relay."
     }
   ]
 }

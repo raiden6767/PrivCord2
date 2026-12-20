@@ -31,6 +31,7 @@ ml-kem.workspace = true
 argon2.workspace = true
 getrandom.workspace = true
 unicode-normalization.workspace = true
+ring = "0.17"
 
 [dev-dependencies]
 proptest.workspace = true

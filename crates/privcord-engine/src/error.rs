@@ -61,6 +61,8 @@ pub enum ErrorCode {
     BackupUnreadable,
     #[error("That backup belongs to a different identity.")]
     BackupNotYours,
+    #[error("Some attachments are not stored on this device. Let media sync finish, then retry the backup.")]
+    BackupIncomplete,
     #[error("That device is not on your account's list.")]
     UnknownDevice,
     #[error("Storage failed; nothing was changed.")]
@@ -73,6 +75,10 @@ pub enum ErrorCode {
     ShuttingDown,
     #[error("The engine is busy; try again.")]
     Busy,
+    #[error(
+        "The outgoing queue is full. Let pending messages deliver, or cancel some before sending."
+    )]
+    OutboxFull,
 }
 
 impl From<privcord_ports::StorageError> for ErrorCode {

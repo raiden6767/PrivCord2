@@ -6,6 +6,7 @@
  * Same job as `RustChatEngine` on Android.
  */
 import {
+  allowsInternetTransport,
   MAX_DIRECT_FILE_BYTES,
   MAX_FILE_BYTES,
   UPLOAD_SLICE_BYTES,
@@ -82,9 +83,11 @@ export function friendly(error: unknown): string {
     ['NotAdmin', 'Only the person who made the group can do that.'],
     ['BadFile', 'That file could not be sent.'],
     ['DiskFull', 'There is not enough free space on this device for a file this big.'],
+    ['OutboxFull', 'The outgoing queue is full. Let pending messages deliver, or cancel some before sending.'],
     ['WeakPassphrase', 'Use a longer passphrase (at least 12 characters).'],
     ['BackupUnreadable', 'That backup could not be opened. Check the passphrase and the file.'],
     ['BackupNotYours', 'That backup belongs to a different identity.'],
+    ['BackupIncomplete', 'Some attachments are not on this device yet. Let file and voice message sync finish, then try the backup again.'],
     ['Busy', 'The engine is busy. Try again in a moment.'],
     ['NoSignaling', 'Could not reach a connection service. Check that you are online and try again in a moment. If none is turned on, turn one on in Settings > Connection.'],
   ];
@@ -318,8 +321,9 @@ export class HostedChatEngine implements ChatEngineApi {
         this.offFocus = () => window.removeEventListener('focus', zone);
       }
       const network = this.deps.network();
+      await this.chatTool('battery_idle', '', String(network.transportMode === 'BATTERY_SAVER')).catch(() => undefined);
       await this.engine.call('set_store_forward', {
-        value: network.transportMode !== 'BLUETOOTH_ONLY' && (network.storeForward || network.torMode === true),
+        value: allowsInternetTransport(network.transportMode) && (network.storeForward || network.torMode === true),
       }).catch(() => undefined);
       // Private mode: files between your devices do not go over Tor (they wait for a direct local path).
       await this.engine.call('set_bulk_allowed', { allowed: this.deps.network().torMode !== true }).catch(() => undefined);
@@ -566,6 +570,10 @@ export class HostedChatEngine implements ChatEngineApi {
 
   async serverVerifyProof(key: string, nonce: string, sig: string): Promise<boolean> {
     return this.engine.call<boolean>('server_verify_proof', { key, nonce, sig }).catch(() => false);
+  }
+
+  async serverVerifyCapabilities(key: string, nonce: string, proof: string): Promise<boolean> {
+    return this.engine.call<boolean>('server_verify_capabilities', { key, nonce, proof }).catch(() => false);
   }
 
   async serverFingerprint(key: string): Promise<string> {
@@ -1040,14 +1048,15 @@ export class HostedChatEngine implements ChatEngineApi {
   reloadNetwork(): void {
     this.runtime?.reloadNetwork();
     const network = this.deps.network();
+    void this.chatTool('battery_idle', '', String(network.transportMode === 'BATTERY_SAVER')).catch(() => undefined);
     void this.engine.call('set_store_forward', {
-      value: network.transportMode !== 'BLUETOOTH_ONLY' && (network.storeForward || network.torMode === true),
+      value: allowsInternetTransport(network.transportMode) && (network.storeForward || network.torMode === true),
     }).catch(() => undefined);
   }
 
   enableStoreForward(): void {
-    if (this.deps.network().transportMode === 'BLUETOOTH_ONLY') {
-      this.say('Store-and-forward is unavailable in Bluetooth-only mode.');
+    if (!allowsInternetTransport(this.deps.network().transportMode)) {
+      this.say('Store-and-forward is unavailable in the current connection mode.');
       return;
     }
     this.deps.persistStoreForward();

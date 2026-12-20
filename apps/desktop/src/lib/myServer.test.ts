@@ -59,6 +59,21 @@ describe('my server', () => {
     expect(info.stun).toEqual(['stun:203.0.113.7:13578']);
   });
 
+  it('does not send credentials or keep a legacy route for a scoped private relay', async () => {
+    const base = 'https://private.example.org';
+    const requests: (string | undefined)[] = [];
+    const answer = server({ about: { ...ABOUT, private_network_id: 'orchard' } });
+    const fetch: FetchLike = (url, init) => {
+      requests.push(init?.headers?.Authorization);
+      return answer(url, init);
+    };
+    const saved = { base, name: 'Former relay', token: 'fixture-only' };
+    const info = await refresh(saved, null, fetch);
+    expect(info.error).toContain('Private Network');
+    expect(requests).toEqual([undefined]);
+    expect(overlay(DEFAULT_NETWORK_CONFIG, [{ saved, info }]).signaling).toEqual(DEFAULT_NETWORK_CONFIG.signaling);
+  });
+
   it('says so when the token is missing or wrong', async () => {
     await expect(discover('r.example.com', '', server({ token: 'tok' }))).rejects.toMatchObject({ kind: 'needs-token' });
     await expect(discover('r.example.com', 'bad', server({ token: 'tok' }))).rejects.toMatchObject({ kind: 'unauthorized' });
@@ -219,5 +234,106 @@ describe('server identity', () => {
     ]);
     expect(out[0]?.key).toBe(KEY_A);
     expect(out[1]?.key).toBeUndefined();
+  });
+});
+
+describe('signed node capabilities', () => {
+  function node(roles: { relay: boolean; turn: boolean }, valid = true) {
+    const legacy = identified({ key: KEY_A, token: 'tok' });
+    const paths: { path: string; auth?: string }[] = [];
+    const fetch: FetchLike = async (url, init) => {
+      const request = new URL(url);
+      paths.push({ path: request.pathname, auth: init?.headers?.Authorization });
+      if (request.pathname === '/.well-known/privcord-server') {
+        return { ok: true, status: 200, json: async () => ({ ...ABOUT, capability_proof_version: 1 }) };
+      }
+      if (request.pathname === '/identity/capabilities') {
+        const nonce = request.searchParams.get('nonce');
+        return { ok: true, status: 200, json: async () => ({
+          key: KEY_A, nonce, sig: valid ? `signed:${nonce}` : 'invalid',
+          capabilities: { ...roles, requires_token: true },
+        }) };
+      }
+      return legacy.fetch(url, init);
+    };
+    return { fetch, paths };
+  }
+
+  const capabilityChecker = {
+    ...checker,
+    verifyCapabilities: async (key: string, nonce: string, proof: string) => {
+      const reply = JSON.parse(proof);
+      return reply.key === key && reply.nonce === nonce && reply.sig === `signed:${nonce}`;
+    },
+  };
+
+  it('provisions a trusted bootstrap pin before the first request and keeps it out of request URLs', async () => {
+    setIdentityChecker(capabilityChecker);
+    const link = `https://r.example.com/#privcord-node=${KEY_A.toUpperCase()}`;
+    try {
+      const n = node({ relay: true, turn: false });
+      const fetch: FetchLike = (url, init) => {
+        expect(new URL(url).hash).toBe('');
+        return n.fetch(url, init);
+      };
+      const { saved, info } = await discover(link, 'tok', fetch);
+      expect(saved).toMatchObject({ base: 'https://r.example.com', key: KEY_A, capabilitiesRequired: true });
+      expect(info.identity?.state).toBe('verified');
+
+      const older = identified({ key: KEY_A, token: 'tok' });
+      await expect(discover(link, 'tok', older.fetch)).rejects.toMatchObject({ kind: 'identity-changed' });
+      expect(older.log.every(({ auth }) => !auth)).toBe(true);
+
+      const other = identified({ key: KEY_B, token: 'tok' });
+      await expect(discover(link, 'tok', other.fetch)).rejects.toMatchObject({ kind: 'identity-changed' });
+      expect(other.log.every(({ auth }) => !auth)).toBe(true);
+
+      const priorRequestCount = n.paths.length;
+      await expect(discover(link, 'tok', n.fetch, Date.now(), KEY_B)).rejects.toMatchObject({ kind: 'identity-changed' });
+      await expect(discover(link.replace('https:', 'http:'), 'tok', n.fetch)).rejects.toMatchObject({ kind: 'invalid' });
+      await expect(discover(link + '?token=invalid', 'tok', n.fetch)).rejects.toMatchObject({ kind: 'invalid' });
+      expect(n.paths).toHaveLength(priorRequestCount);
+    } finally {
+      setIdentityChecker(null);
+    }
+  });
+
+  it('uses signed roles, keeping the other configured relays when no native relay is advertised', async () => {
+    setIdentityChecker(capabilityChecker);
+    try {
+      const n = node({ relay: false, turn: false });
+      const { saved, info } = await discover('https://r.example.com', 'tok', n.fetch);
+      expect(saved.capabilitiesRequired).toBe(true);
+      expect(parseSavedServers([saved])).toEqual([saved]);
+      expect(info.capabilitiesVerified).toBe(true);
+      expect(info.relay).toBe(false);
+      expect(info.turn).toBeNull();
+      expect(n.paths.filter((p) => p.auth)).toHaveLength(0);
+      expect(overlay(DEFAULT_NETWORK_CONFIG, [{ saved, info }]).signaling).toEqual(DEFAULT_NETWORK_CONFIG.signaling);
+    } finally {
+      setIdentityChecker(null);
+    }
+  });
+
+  it('withholds credentials for invalid proofs and refuses fallback after saving a verified node', async () => {
+    setIdentityChecker(capabilityChecker);
+    try {
+      const n = node({ relay: true, turn: true });
+      const { saved } = await discover('https://r.example.com', 'tok', n.fetch);
+      expect(n.paths.findIndex(({ auth }) => !!auth)).toBeGreaterThan(n.paths.findIndex(({ path }) =>
+        path === '/identity/capabilities'));
+      const bad = node({ relay: true, turn: true }, false);
+      await expect(discover(saved.base, saved.token, bad.fetch, Date.now(), saved.key)).rejects.toMatchObject({
+        kind: 'identity-changed',
+      });
+      expect(bad.paths.filter((p) => p.auth)).toHaveLength(0);
+      const older = identified({ key: KEY_A, token: 'tok' });
+      const after = await refresh(saved, null, older.fetch);
+      expect(after.identity?.state).toBe('changed');
+      expect(older.log.every(({ auth }) => !auth)).toBe(true);
+      expect(overlay(DEFAULT_NETWORK_CONFIG, [{ saved, info: after }])).toEqual(DEFAULT_NETWORK_CONFIG);
+    } finally {
+      setIdentityChecker(null);
+    }
   });
 });

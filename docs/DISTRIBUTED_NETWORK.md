@@ -26,7 +26,7 @@ Use `GET /identity/capabilities?nonce=<hex>` at a configured server. Generate a 
 
 For interoperability, the context passed to the existing scoped server proof is `node-capabilities-v1:R:M:N:T:A`. Each letter is replaced with `0` or `1` for the corresponding field in order: relay, mailbox, nostr, turn and requires_token. The proof uses the existing `privcord-prove-for-v1` signing format with the server public key, context and nonce. Unknown versions, mismatched challenges, unknown fields and mismatched pinned keys fail verification. A mailbox claim requires a native relay.
 
-This endpoint is available on the native server. It does not register the server with a directory or select it in client apps. Client bootstrap discovery, node selection, independent operator failover drills and network isolation still need implementation or verification. To roll back this slice, return to a previous server binary. Key storage, data files and existing endpoints use the same formats.
+The native server exposes this endpoint for operator inspection and configured clients. Client bootstrap discovery, node selection, independent operator failover drills and network isolation still need implementation or verification. Key storage, data files and existing endpoints use the same formats.
 
 Operators can check a configured node from the CLI with its separately obtained public key.
 
@@ -37,3 +37,53 @@ privcord-server inspect-node https://relay.example.org --key "$PINNED_SERVER_KEY
 The command reads a response of up to 4 KiB from the supplied endpoint and declines redirects. It exits unsuccessfully for an unreachable node, an invalid response or a mismatch. A successful result is an authenticated inventory, with service health and actual delivery verified separately.
 
 Capability probes use the existing blocked-address policy and a separate bounded request budget. The server tracks at most 1,024 address groups each minute and admits up to 30 probes per group during that window. Over-budget requests receive HTTP 429.
+
+## Verified discovery in the apps
+
+The saved-server flow reads the capability version advertised by the node, proves the server key using the existing pin, then verifies a fresh capability response before sending a token or accepting its native relay and TURN roles. A verified TURN role uses the existing same-origin `/turn` endpoint. Servers that predate capability proofs retain the existing identity-only discovery path. The apps save a requirement for signed capabilities once a proof is verified, so a later refresh or restart cannot fall back to unsigned roles for that server. A first connection still relies on the existing first-use identity and HTTPS policy.
+
+If proof validation fails, the server is removed from effective routing while other configured sources remain eligible. Protocol compatibility with an older server is independent of the operator's trust in that server. Automatic public bootstrap discovery and independent-provider outage drills remain pending.
+
+Keep capability support enabled when rolling back a deployment used by clients that already require signed proofs. An older server binary can still read the same data files, but those clients will remove that server from effective routing until it can prove its capabilities again.
+
+The desktop native signaling integration test exercises a controlled relay shutdown. It runs two real PrivCord server instances on loopback with separate storage, confirms delivery through both, shuts down one, and verifies that a new sealed message reaches a recipient using the remaining relay. Both app hosts have both routes configured before the shutdown. The test models a single infrastructure failure on one machine.
+
+The apps check up to four configured server origins independently. Each completed check updates routing immediately, including when a different origin is still waiting on DNS or a timeout. Desktop refreshes its configured sources when the browser comes back online. Android retries failed discovery when the default network changes or regains internet validation.
+
+## Provisioning pinned bootstrap servers
+
+Operators can use the server's public identity key to create a bootstrap link after verifying the HTTPS endpoint.
+
+```sh
+privcord-server inspect-node https://relay.example.org --key "$PINNED_SERVER_KEY" --bootstrap-link
+```
+
+Share the resulting HTTPS link through a channel that recipients already trust for provisioning. Recipients paste it into **Settings → Network → Use my server**. The fragment carries the public key and stays on the device. Send any required access token separately. The client checks the supplied pin and requires signed capabilities on its first connection. It rejects a link that conflicts with a saved pin. For multiple sources, provide one link per independently operated server. The apps check saved sources independently on startup and periodically afterward.
+
+A loopback HTTPS smoke test used a temporary test CA, verified the live server's certificate and pinned key, and produced the expected bootstrap link. Desktop discovery tests also verify that a bootstrap link supplies the pin before contact and that the fragment stays out of request URLs.
+
+## Architecture and trust boundaries
+
+The native engine keeps its existing direct WebRTC, LAN and Bluetooth paths. Direct connections use authenticated peers. Independently managed PrivCord nodes can provide native signaling, sealed mailbox storage and TURN; the app overlays verified roles onto its configured network. Existing HTTP, WebSocket and WebRTC interfaces already span Android, desktop and the server. A separate QUIC or libp2p network would still need cross-platform integration, operator provisioning and relay privacy controls. The first discovery slice uses configured HTTPS origins and pins with the existing signed identity protocol. Trusted-peer exchange, multicast discovery and DHT membership need a design that avoids publishing private peer identifiers and admitting unknown infrastructure.
+
+Pins authenticate the node holding the signing key. TLS still protects the HTTPS and secure WebSocket connections. Operator trust, actual service availability and authorization to store or forward traffic are separate decisions. A first-use connection without a provisioned pin relies on the address and its HTTPS transport. An operator can observe traffic metadata and can drop, delay or refuse delivery. Selecting several independently provisioned nodes reduces dependence on any single one. Configured nodes and existing defaults may still contact public infrastructure. Private network isolation and adversarial discovery resistance need further validation before treating the feature as a private network.
+
+## Operator cost inputs
+
+Relay egress scales with the bytes served and the number of copies sent. Mailbox storage scales with accepted bytes per day and retention, up to configured quotas, plus storage and backup overhead. For example, 1 Mbit/s of continuous billed egress transfers about 324 GB over 30 days before provider rounding. Hosting, domain registration, backups, monitoring, electricity and administration vary by deployment. TLS certificates and the optional Android push distributor can be self-hosted or sourced separately. Existing single-host throughput benchmarks can inform machine sizing. Actual bills and cross-provider measurements remain outstanding.
+
+## Private relay admission
+
+Set `server.private_network_id` to a stable, lowercase network identifier and provision a different high-entropy membership token for each member. Keep tokens secure and independent across networks. Start each private relay with a new data directory and make backups from that scope. The server records the scope in the directory under the startup lock. It refuses to open the directory as a public relay or under a different network ID, including after a restore.
+
+The private relay accepts the native WebSocket at a configured origin. Members present one `X-PrivCord-Network` header and one `Authorization: Bearer` header. The ID identifies the scope. The token authorizes the member. The plaintext listener must bind to loopback. Use the server's HTTPS listener or a trusted TLS-terminating proxy for remote members. Remove a member's token from the config and restart the relay to revoke it. The service requires static membership, disables incompatible roles by rejecting their configuration, and leaves only its lookup and proof endpoints available for unauthenticated discovery. Node identification and membership admission are separate checks.
+
+This server configuration is the operator-side admission boundary. Standard app discovery rejects a relay marked with a private network ID before sending a token and removes a previously learned route if the relay changes to private. The app Private Network profile, pinned provisioning for private relay membership, and cross-network client routing checks remain under development.
+
+## Self-hosted relay shutdown and restart
+
+Unix service managers can stop `privcord-server serve` with SIGTERM. The server follows the same shutdown path as Ctrl+C and closes its relay storage before the process exits.
+
+A Linux x86-64 smoke test ran two separate server processes with loopback listeners and separate data directories. It used a debug build in a container with a four-CPU quota, with mailbox storage enabled and Nostr, TURN and administration disabled. The operator CLI verified each node with its own pin and rejected the first node's pin at the second. After the first process exited successfully on SIGTERM, the second still verified. The restarted process verified with its original pin.
+
+In that single run the initial health checks passed after 47 ms and 45 ms, and the restarted process passed after 22 ms. Resident memory sampled after the probes was about 22.6 MiB and 22.1 MiB per process. These are loopback, low-load measurements. Hosted costs, public network availability and long-duration behavior require separate measurements.

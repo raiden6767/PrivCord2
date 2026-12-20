@@ -6,6 +6,7 @@
 //! an imposter cannot answer the challenge for a key it does not hold.
 
 use k256::schnorr::{Signature, VerifyingKey};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 fn from_hex<const N: usize>(s: &str) -> Option<[u8; N]> {
@@ -37,6 +38,16 @@ pub fn fingerprint(key_hex: &str) -> String {
 
 /// Did the holder of `key_hex` sign `nonce` (the challenge the app sent, 16 to 64 hex characters)?
 pub fn verify_proof(key_hex: &str, nonce: &str, sig_hex: &str) -> bool {
+    verify_scoped("privcord-prove-v1", key_hex, None, nonce, sig_hex)
+}
+
+fn verify_scoped(
+    domain: &str,
+    key_hex: &str,
+    context: Option<&str>,
+    nonce: &str,
+    sig_hex: &str,
+) -> bool {
     if !(16..=64).contains(&nonce.len()) || !nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
         return false;
     }
@@ -45,8 +56,11 @@ pub fn verify_proof(key_hex: &str, nonce: &str, sig_hex: &str) -> bool {
         return false;
     };
     let mut h = Sha256::new();
-    h.update(b"privcord-prove-v1");
-    for part in [key_hex.as_str(), nonce] {
+    h.update(domain.as_bytes());
+    for part in std::iter::once(key_hex.as_str())
+        .chain(context)
+        .chain(std::iter::once(nonce))
+    {
         h.update([0u8]);
         h.update(part.as_bytes());
     }
@@ -58,6 +72,59 @@ pub fn verify_proof(key_hex: &str, nonce: &str, sig_hex: &str) -> bool {
         return false;
     };
     vk.verify_raw(&msg, &sig).is_ok()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Roles {
+    relay: bool,
+    mailbox: bool,
+    nostr: bool,
+    turn: bool,
+    requires_token: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapabilityProof {
+    version: u8,
+    key: String,
+    nonce: String,
+    capabilities: Roles,
+    sig: String,
+}
+
+/// Verify the versioned capability reply from a pinned or freshly authenticated server key.
+pub fn verify_capabilities(key: &str, nonce: &str, proof: &str) -> bool {
+    if proof.len() > 4096 {
+        return false;
+    }
+    let Ok(reply) = serde_json::from_str::<CapabilityProof>(proof) else {
+        return false;
+    };
+    let r = reply.capabilities;
+    if reply.version != 1
+        || !reply.key.eq_ignore_ascii_case(key)
+        || reply.nonce != nonce
+        || (r.mailbox && !r.relay)
+    {
+        return false;
+    }
+    let context = format!(
+        "node-capabilities-v1:{}:{}:{}:{}:{}",
+        u8::from(r.relay),
+        u8::from(r.mailbox),
+        u8::from(r.nostr),
+        u8::from(r.turn),
+        u8::from(r.requires_token),
+    );
+    verify_scoped(
+        "privcord-prove-for-v1",
+        key,
+        Some(&context),
+        nonce,
+        &reply.sig,
+    )
 }
 
 #[cfg(test)]

@@ -1,0 +1,69 @@
+# Master PRD integration status
+
+The [master PRD](MASTER_PRD_000-003.md) defines this milestone. PrivCord2 is the implementation repository. The original PrivCord repository supplies the native fixes and published release history.
+
+## Repository baseline
+
+| Reference | Verified revision | Role |
+| --- | --- | --- |
+| PrivCord2 default branch | `eeeeed7df6c7eaf34f74a8e03d562e7c95fc198c` | Import plus the protocol adapter foundation |
+| Original PrivCord import source | `213cfa1` | Source tree copied into PrivCord2 |
+| Original PrivCord default branch | `41e4fc3f8badb1f4f899bc5af44d6c02e36a63ad` | Native reliability series and later publication and maintainer metadata changes |
+| Integration candidate | `integration/master-prd` | Native fixes plus the compatible adaptive and distributed branch tips |
+
+The candidate imports 33 upstream source commits through `13a0a67` with source commit references. They cover sync durability, device/media readiness, resumable transfers, storage failure handling, backup behavior, and platform queue and reconnect fixes. The upstream release workflow and subsequent publication and maintainer metadata updates remain outside the native reliability port.
+
+The imported application, crate and protocol directories matched the original source baseline before these ports. PrivCord2 uses `main` as the default branch. Published client download links in the README refer to the original PrivCord repository.
+
+| Workstream | Branches brought together | Review evidence at the audited heads |
+| --- | --- | --- |
+| Adaptive transport | `adaptive/battery-saver` at `5944f62` includes `adaptive/offline-transport` at `07ace97` | The older offline head failed its Android job. The successor passed Android, Linux and Windows Rust, desktop build and desktop real-engine checks. [PR #12](https://github.com/raiden6767/PrivCord2/pull/12) · [PR #15](https://github.com/raiden6767/PrivCord2/pull/15) |
+| Delivery and admission | `adaptive/delivery-recovery` at `65bdd8c` and `adaptive/outbox-capacity` at `a7ce43a` are separate branches | Both heads passed the light jobs. [PR #13](https://github.com/raiden6767/PrivCord2/pull/13) · [PR #14](https://github.com/raiden6767/PrivCord2/pull/14) |
+| Distributed networking | `distributed/pinned-bootstrap` at `f84af3f` includes `distributed/discovery-failover`, `distributed/verified-discovery`, and `distributed/node-capabilities` | Android and Linux Rust passed on all four. Windows Rust was still running for two at the audit snapshot. [PR #16](https://github.com/raiden6767/PrivCord2/pull/16) · [PR #17](https://github.com/raiden6767/PrivCord2/pull/17) · [PR #18](https://github.com/raiden6767/PrivCord2/pull/18) · [PR #19](https://github.com/raiden6767/PrivCord2/pull/19) |
+
+Prior checks are evidence for their own branch heads. The combined tree requires its own results. Heavy jobs were skipped on the audited draft pull requests. The workspace has no attached Android phones, iOS hardware, or emulator toolchain.
+
+## Requirement traceability
+
+| Master requirement | Candidate evidence | Release gate remaining |
+| --- | --- | --- |
+| 000 §3.1 | Repository tips and source range above. [Native risks](KNOWN_LIMITATIONS.md), [security audit](../AUDIT.md), [architecture](ARCHITECTURE.md), [licenses](../LICENSE) and [dependency rules](../deny.toml) | Independent security review and cross-platform release evidence |
+| 000 §§3.2–3.3 | Upstream commits, one tip per cumulative stack, separate delivery/admission heads, regenerated Kotlin bindings and migration map | Combined CI and native packaged-host, emulator and device regression checks |
+| 001 §5.1 | Rust adapter boundary and protocol-scoped model in `privcord-engine` and `privcord-domain`. Test adapters are opt-in fixtures. [Interop audit](INTEROPERABILITY.md) | Production registration, isolated secure storage and inbox integration |
+| 001 §5.2 A–D | Reviewed official source revisions and licenses in the interop audit | Compatible BLE discovery and public codec, private Noise sessions, bounded mesh, versioned external Nostr envelopes and source fixtures |
+| 001 §§5.3–5.4 | Native product remains on the existing engine. External messaging is unshipped. | Capability-gated UI and bidirectional tests against official Android and Apple builds |
+| 002 §6.1 | Shared policy for Automatic, Bluetooth Only, Offline Only, Internet Only and Battery Saver. Versioned settings carry restrictive legacy modes. Unknown or unreadable saved policy suspends internet and LAN startup. Saved-server HTTP discovery observes restrictive modes. | Installed older-build downgrade, rapid switching, independent background traffic and packet capture |
+| 002 §6.2 | Persisted per-recipient outbox, 4,096-entry admission, authenticated ACK handling and bounded retry delay. [Admission](OUTBOX_CAPACITY.md) · [Recovery](DELIVERY_RECOVERY.md) | Explicit cancellation/expiry across all hosts and total byte/disk quota evidence |
+| 002 §6.3 | Existing sealed mailbox delivery, resumable native file transfers, and imported storage and reconnect fixes | End-to-end route-switch/media workloads and documented mailbox acceptance versus recipient delivery |
+| 002 §6.4 | Battery Saver implementation in native hosts | Battery and radio measurements on supported phones. Wi-Fi Direct/Aware, arbitrary mesh and optional SMS are later research. |
+| 003 §§7.1–7.2 | Existing node roles, signed capability proofs, sticky proof requirement, pinned bootstrap links, parallel discovery and loopback relay shutdown test. [Distributed guide](DISTRIBUTED_NETWORK.md) | Provider-diverse failover, peer exchange, operator revocation and role expiry drills |
+| 003 §§7.3–7.5 | Token-controlled native relay, bounded sealed storage, self-hosting guide, and graceful Unix shutdown | Private network identity, membership and default exclusion, controlled mailbox redundancy, partition and resource tests |
+| §§8–10 | Existing vectors, source-based compatibility audit and controlled local tests in the respective guides | Independent security review, packet capture on isolated fixtures, 1,000-message delivery measurements, scale and long-duration tests |
+
+Direct links, saved-server discovery and the relay are distinct boundaries. A trusted server supplies eligible infrastructure, and the native engine still authenticates its peers and owns the delivery queue. Public default infrastructure can coexist with pinned servers until a private network policy explicitly separates it. Relay operators may observe IP addresses, timing and volume. The adapter foundation retains separate protocol namespaces and leaves live external registration disabled.
+
+Offline Only writes a Bluetooth Only fallback for older clients and keeps local LAN eligibility in the versioned setting. Battery Saver writes an Internet Only fallback for older clients. Existing unversioned settings remain readable on the candidate. For a rollback, use a reader that understands the restrictive legacy modes. The fallback applies to settings saved by the candidate. Android and desktop request handling checks the current mode before each new discovery request. A mode transition can occur while a previously started HTTP request is in flight. Update checks and other separately configured platform services need their own packet-capture coverage.
+
+The desktop and Android app settings enable store-and-forward by default and pass their effective mode to the engine. The Rust settings parser has a separate default of false. Existing persisted values remain authoritative for each app. Consent and effective behavior after restore, older tray startup and missing preferences need a dedicated parity review.
+
+## Combined validation
+
+The first combined Rust run exposed an attachment regression in direct LAN sync. The receiving device applied the snapshot, then replaced its download queue with the copy from before that snapshot. The integration fix removes the completed snapshot from the current queue and retains the new attachment downloads. The exact regression test `two_devices_of_one_account_sync_directly_without_any_relay` passed locally after the fix.
+
+The local environment is Linux x86-64 with Node 24.22.3, npm 11.19.1 and Rust 1.100.1. The integration build regenerated Kotlin UniFFI bindings from the combined Rust API. Comparing the generated and committed files succeeded. The merged engine suite passed all 35 cases, including outbox admission, group atomicity, queued delivery recovery, authenticated receipts and restart. The final JavaScript rerun with two workers passed 172 protocol tests with seven skips and 330 desktop tests. The desktop renderer built successfully. Nine focused Rust checks passed for transport policy, native relay liveness and encrypted settings. Workspace Clippy passed with warnings denied after correcting a lint in the imported code. The production npm dependency audit reported zero vulnerabilities. Combined CI results are available on the [integration pull request](https://github.com/raiden6767/PrivCord2/pull/20).
+
+```sh
+scripts/precheck.sh --quick
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+npm run typecheck
+npm test
+npm run build:desktop
+npm audit --omit=dev --audit-level=high
+```
+
+The cloud workspace lacks the Android SDK and native GTK/WebKitGTK build headers. The local renderer build and Rust host checks cover different layers than an Android APK or a packaged Tauri host. Use CI for builds and the [native device checklist](DEVICE_BETA_CHECKLIST.md) for physical-device validation. Official-client compatibility requires the release/version, device, radio and traffic observations in the [interoperability test plan](INTEROPERABILITY.md#validation).
+
+## Review order
+
+Review the combined baseline and settle build, schema and host regressions first. Follow with external adapter conformance, restrictive transport migration and private-network policy on focused branches. Record device evidence using the [device checklist](DEVICE_BETA_CHECKLIST.md) and the acceptance matrix in the master PRD. Keep checks tied to the tested candidate revision.
