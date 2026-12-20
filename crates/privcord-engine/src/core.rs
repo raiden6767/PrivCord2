@@ -139,8 +139,25 @@ const PQ_SETUP_MS: i64 = 10_000;
 const RESET_MIN_GAP_MS: i64 = 500;
 const IDLE_RELAY_RETRY_MS: i64 = 60_000;
 const LINK_HANDSHAKE_MS: i64 = 20_000;
-/// How long to wait for a delivery receipt before sending a message again.
+/// Initial wait for a text delivery receipt.
 pub const RETRY_AFTER_MS: i64 = 20_000;
+const MAX_TEXT_RETRY_AFTER_MS: i64 = 120_000;
+
+/// Space repeated retries without consuming session entropy.
+fn text_retry_delay(entry: &OutboxEntry) -> i64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    if entry.attempts == 0 {
+        return RETRY_AFTER_MS;
+    }
+    let delay = (RETRY_AFTER_MS << entry.attempts.min(3)).min(MAX_TEXT_RETRY_AFTER_MS);
+    let mut hash = DefaultHasher::new();
+    entry.message_id.hash(&mut hash);
+    entry.recipient.hash(&mut hash);
+    entry.attempts.hash(&mut hash);
+    let jitter = i64::try_from(hash.finish() % 1_000).unwrap_or_default();
+    delay - jitter
+}
 /// How long a file is left to arrive (and be acknowledged) before it is sent again.
 pub const FILE_RETRY_AFTER_MS: i64 = 120_000;
 /// How long to wait before offering a file again to someone who was busy receiving others.
@@ -1138,6 +1155,7 @@ impl Core {
     /// The adapter lost the link. Identity and message state are untouched; only the session ends.
     pub fn link_down(&mut self, peer: &UserId) {
         self.diag("link", "link down", peer.as_str());
+        let was_ready = self.peers.get(peer).is_some_and(Peer::ready);
         self.game_link_down(peer);
         self.media_link_down(peer);
         if let Some(p) = self.peers.get_mut(peer) {
@@ -1151,6 +1169,9 @@ impl Core {
             p.file_seen.clear();
         }
         self.retry_files_now(peer);
+        if was_ready {
+            self.retry_text_after_disconnect(peer);
+        }
         self.step(peer, ConnectionEvent::Closed);
         if self
             .peers
@@ -1163,6 +1184,7 @@ impl Core {
 
     fn fail(&mut self, peer: &UserId, reason: ConnectionFailure) {
         self.diag("link", "link failed", &format!("{peer} reason={reason:?}"));
+        let was_ready = self.peers.get(peer).is_some_and(Peer::ready);
         self.game_link_down(peer);
         self.media_link_down(peer);
         if let Some(p) = self.peers.get_mut(peer) {
@@ -1175,12 +1197,43 @@ impl Core {
             p.file_seen.clear();
         }
         self.retry_files_now(peer);
+        if was_ready {
+            self.retry_text_after_disconnect(peer);
+        }
         self.step(peer, ConnectionEvent::Failed(reason));
         if !matches!(
             self.peers.get(peer).map(|p| p.state),
             Some(ConnectionState::Failed { .. })
         ) {
             self.set_state(peer, ConnectionState::Failed { reason });
+        }
+    }
+
+    /// A replacement authenticated link can retry unacknowledged text immediately.
+    /// Save the deadline so restarting between links does not restore the previous wait.
+    fn retry_text_after_disconnect(&mut self, peer: &UserId) {
+        let recipient = Self::person_of(peer);
+        if self.person_ready(&recipient) {
+            return;
+        }
+        let now = self.now();
+        let mut ops = Vec::new();
+        for entry in &mut self.outbox {
+            if entry.recipient == recipient
+                && entry.attempts > 0
+                && entry.next_try_ms > now
+                && self
+                    .messages
+                    .meta(&entry.message_id)
+                    .is_some_and(|m| m.kind == MessageKind::Text)
+            {
+                entry.next_try_ms = now;
+                ops.push(StorageOp::PutOutbox(entry.clone()));
+            }
+        }
+        if !ops.is_empty() && self.ports.storage.apply(&ops).is_err() {
+            // The pending message stays in storage and can still retry promptly in this process.
+            self.diag("send", "could not save retry deadline", "");
         }
     }
 
@@ -2006,8 +2059,9 @@ impl Core {
             let wait = if is_file {
                 FILE_RETRY_AFTER_MS
             } else {
-                RETRY_AFTER_MS
+                text_retry_delay(&entry)
             };
+            let attempts = entry.attempts.saturating_add(1);
             let all_sent = frames.iter().all(|f| self.send_secure(peer, f));
             if !all_sent {
                 self.diag(
@@ -2020,11 +2074,7 @@ impl Core {
             self.diag(
                 "send",
                 "sent from the queue",
-                &format!(
-                    "to={peer} msg={} attempt={}",
-                    entry.message_id,
-                    entry.attempts + 1
-                ),
+                &format!("to={peer} msg={} attempt={}", entry.message_id, attempts),
             );
             if is_file {
                 self.file_waits.insert(
@@ -2033,8 +2083,8 @@ impl Core {
                 );
             }
             let next = OutboxEntry {
-                attempts: entry.attempts + 1,
-                next_try_ms: now + wait,
+                attempts,
+                next_try_ms: now.saturating_add(wait),
                 ..entry.clone()
             };
             let mut ops = vec![StorageOp::PutOutbox(next.clone())];
