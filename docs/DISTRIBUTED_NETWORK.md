@@ -47,3 +47,13 @@ If proof validation fails, the server is removed from effective routing while ot
 Keep capability support enabled when rolling back a deployment used by clients that already require signed proofs. An older server binary can still read the same data files, but those clients will remove that server from effective routing until it can prove its capabilities again.
 
 The desktop native signaling integration test exercises a controlled relay shutdown. It runs two real PrivCord server instances on loopback with separate storage, confirms delivery through both, shuts down one, and verifies that a new sealed message reaches a recipient using the remaining relay. Both app hosts have both routes configured before the shutdown. The test models a single infrastructure failure on one machine.
+
+The apps check up to four configured server origins independently. Each completed check updates routing immediately, including when a different origin is still waiting on DNS or a timeout. Desktop refreshes its configured sources when the browser comes back online. Android retries failed discovery when the default network changes or regains internet validation.
+
+## Self-hosted relay shutdown and restart
+
+Unix service managers can stop `privcord-server serve` with SIGTERM. The server follows the same shutdown path as Ctrl+C and closes its relay storage before the process exits.
+
+A Linux x86-64 smoke test ran two separate server processes with loopback listeners and separate data directories. It used a debug build in a container with a four-CPU quota, with mailbox storage enabled and Nostr, TURN and administration disabled. The operator CLI verified each node with its own pin and rejected the first node's pin at the second. After the first process exited successfully on SIGTERM, the second still verified. The restarted process verified with its original pin.
+
+In that single run the initial health checks passed after 47 ms and 45 ms, and the restarted process passed after 22 ms. Resident memory sampled after the probes was about 22.6 MiB and 22.1 MiB per process. These are loopback, low-load measurements. Hosted costs, public network availability and long-duration behavior require separate measurements.
