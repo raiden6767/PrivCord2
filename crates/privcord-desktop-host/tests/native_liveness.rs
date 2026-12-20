@@ -93,3 +93,18 @@ fn offline_mode_suspends_configured_relays_until_automatic_resumes() {
     wait_for("automatic mode did not reconnect", 5, || s.online());
     assert_eq!(seen.load(Ordering::SeqCst), 2);
 }
+
+#[test]
+fn switching_to_battery_saver_keeps_an_existing_relay_socket() {
+    let (port, seen) = server(true);
+    let s = start(port, Timing::new(200, 1_200, 60_000));
+    wait_for("automatic mode never connected", 5, || s.online());
+
+    let config = format!(
+        r#"{{"transportMode":"BATTERY_SAVER","signaling":[{{"kind":"relay","url":"ws://127.0.0.1:{port}"}}]}}"#
+    );
+    s.configure(&config, None);
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(s.online());
+    assert_eq!(seen.load(Ordering::SeqCst), 1);
+}

@@ -500,7 +500,7 @@ describe('connection replacement', () => {
 
 describe('Bluetooth and relay recovery', () => {
   function radio() {
-    const network = { bluetooth: true };
+    const network = { bluetooth: true, transportMode: 'AUTOMATIC' };
     const links: { open: () => void; closed: boolean }[] = [];
     const t = setup(network, {
       createBle: async (handlers) => {
@@ -519,6 +519,35 @@ describe('Bluetooth and relay recovery', () => {
     t.bridge.invoke = async (command, args) => command === 'ble_secret' ? 'ab'.repeat(32) : invoke(command, args);
     return { ...t, network, links };
   }
+
+  it('stops an automatic Bluetooth search in Battery saver and still permits manual links', async () => {
+    const t = radio();
+    await t.runtime.attach();
+    try {
+      await t.runtime.connectBluetooth('bbb', false);
+      expect(t.links[0]?.closed).toBe(false);
+
+      t.network.transportMode = 'BATTERY_SAVER';
+      t.runtime.reloadNetwork();
+      expect(t.links[0]?.closed).toBe(true);
+      await expect(t.runtime.connectBluetooth('bbb', false)).rejects.toThrow('Bluetooth is disabled');
+      t.hub.state = 'online';
+      t.emit('signal-subscribe', { mailbox: 'mb' });
+      t.emit('event', { DialRequested: { peer: 'ccc', initiator: true } });
+      await flush();
+      expect(t.links).toHaveLength(1);
+      expect(sentSignals(t.calls)).toContainEqual({ peer: 'ccc', kind: 'offer', sdp: 'OFFER-SDP' });
+
+      await t.runtime.connectBluetooth('bbb');
+      t.links[1]!.open();
+      await flush();
+      t.runtime.reloadNetwork();
+      expect(t.links[1]!.closed).toBe(false);
+      expect(t.calls.filter((c) => c.command === 'link_up').map((c) => c.args.path)).toEqual(['bluetooth']);
+    } finally {
+      t.runtime.stop();
+    }
+  });
 
   it('ignores a late Bluetooth open when WebRTC won the race', async () => {
     const t = radio();

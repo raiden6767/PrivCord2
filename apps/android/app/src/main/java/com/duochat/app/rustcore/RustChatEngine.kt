@@ -247,7 +247,9 @@ class RustChatEngine(
             is Inbound.RelayBlob -> deliver { e.signalBlob(op.mailbox, op.blob) }
             Inbound.RefreshBackgroundPolicy -> deliver {
                 val plan = com.duochat.app.engine.BackgroundPolicy.plan
-                e.chatTool("battery_idle", "", com.duochat.app.engine.BackgroundPolicy.idleOnBattery.toString())
+                val batterySaver = networkConfig().transportMode == TransportMode.BATTERY_SAVER
+                val conserve = batterySaver || com.duochat.app.engine.BackgroundPolicy.idleOnBattery
+                e.chatTool("battery_idle", "", conserve.toString())
                 e.chatTool("wifi_available", "", transferWifi().toString())
                 e.setBackgroundPolicy(plan.internetSync, plan.bulk)
             }
@@ -1090,7 +1092,7 @@ class RustChatEngine(
 
     /** Automatic attempts: one friend at a time, never more than once a minute per friend, only when already allowed. */
     private fun tryBluetooth(peer: String) {
-        if (!networkConfig().bluetooth || bleLinks.isNotEmpty()) return
+        if (!allowsBluetoothAttempt(networkConfig(), manual = false) || bleLinks.isNotEmpty()) return
         if (!EngineHost.screenStarted && networkConfig().transportMode.allowsInternet) return
         if (bleEnv.availability() != BleAvailability.READY) return
         val now = System.currentTimeMillis()
@@ -1099,10 +1101,14 @@ class RustChatEngine(
         scope.launch { connectBluetooth(peer, manual = false) }
     }
 
+    private fun allowsBluetoothAttempt(network: NetworkConfig, manual: Boolean): Boolean =
+        network.transportMode != TransportMode.INTERNET_ONLY &&
+            (manual || (network.bluetooth && network.transportMode.allowsPassiveBluetooth))
+
     override suspend fun connectBluetooth(uid: String, manual: Boolean): Result<Unit> {
         val failure = { message: String -> Result.failure<Unit>(IllegalStateException(message)) }
         val network = networkConfig()
-        if (network.transportMode == TransportMode.INTERNET_ONLY || (!manual && !network.bluetooth)) {
+        if (!allowsBluetoothAttempt(network, manual)) {
             return failure("Bluetooth is disabled by the current connection settings.")
         }
         val own = last?.ownUid ?: return failure("Identity is not ready yet.")
@@ -1124,7 +1130,7 @@ class RustChatEngine(
         }
         return try {
             val currentNetwork = networkConfig()
-            if (currentNetwork.transportMode == TransportMode.INTERNET_ONLY || (!manual && !currentNetwork.bluetooth)) {
+            if (!allowsBluetoothAttempt(currentNetwork, manual)) {
                 return failure("Bluetooth is disabled by the current connection settings.")
             }
             if (bleLinks.isNotEmpty() && !bleLinks.containsKey(uid)) {
@@ -1143,7 +1149,7 @@ class RustChatEngine(
                     override fun onOpen() {
                         if (bleLinks[uid] !== created) return
                         if (lan?.isOpen(uid) == true || links[uid]?.isOpen == true ||
-                            networkConfig().transportMode == TransportMode.INTERNET_ONLY
+                            !allowsBluetoothAttempt(networkConfig(), manual)
                         ) {
                             if (bleLinks.remove(uid, created)) created.close()
                             return
@@ -1176,6 +1182,11 @@ class RustChatEngine(
             )
             bleLinks[uid] = created
             if (!manual) automaticBleSearch = uid to created
+            if (!allowsBluetoothAttempt(networkConfig(), manual)) {
+                if (!manual) cancelAutomaticBluetoothSearch()
+                else if (bleLinks.remove(uid, created)) created.close()
+                return failure("Bluetooth is disabled by the current connection settings.")
+            }
             created.start()
             scope.launch {
                 delay(if (manual) BLE_MANUAL_SEARCH_MS else BLE_SEARCH_MS)
@@ -1217,7 +1228,7 @@ class RustChatEngine(
     }
 
     private fun applyMeshPolicy() {
-        val on = meshRequested && networkConfig().transportMode != TransportMode.INTERNET_ONLY
+        val on = meshRequested && networkConfig().transportMode.allowsPassiveBluetooth
         if (on && meshRadio == null) {
             val radio = AndroidMeshRadio(app)
             meshRadio = radio
@@ -1605,17 +1616,21 @@ class RustChatEngine(
         }
     }
 
+    private fun cancelAutomaticBluetoothSearch() {
+        val search = automaticBleSearch
+        automaticBleSearch = null
+        if (search != null && !search.second.isOpen && bleLinks.remove(search.first, search.second)) {
+            search.second.close()
+            refreshBluetooth()
+        }
+    }
+
     override fun setVisible(isVisible: Boolean) {
         visible = isVisible
         inbound.trySend(Inbound.RefreshDialPolicy())
         lan?.refreshPolicy()
         if (!isVisible && networkConfig().transportMode.allowsInternet) {
-            val search = automaticBleSearch
-            automaticBleSearch = null
-            if (search != null && !search.second.isOpen && bleLinks.remove(search.first, search.second)) {
-                search.second.close()
-                refreshBluetooth()
-            }
+            cancelAutomaticBluetoothSearch()
         }
         requestRefresh()
         // Back in the app: whatever dropped while it was away is dialled now, not after the retry delay it earned meanwhile.
@@ -2005,8 +2020,10 @@ class RustChatEngine(
             }
             refreshBluetooth()
         }
+        if (!network.transportMode.allowsPassiveBluetooth) cancelAutomaticBluetoothSearch()
         lan?.refreshPolicy()
         applyMeshPolicy()
+        backgroundPolicyChanged()
         sockets.reconfigure()
     }
 

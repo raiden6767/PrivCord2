@@ -1,9 +1,13 @@
 import { DEFAULT_STUN_URLS } from '../constants';
 
-export type TransportMode = 'AUTOMATIC' | 'BLUETOOTH_ONLY' | 'OFFLINE_ONLY' | 'INTERNET_ONLY';
+export type TransportMode = 'AUTOMATIC' | 'BLUETOOTH_ONLY' | 'OFFLINE_ONLY' | 'INTERNET_ONLY' | 'BATTERY_SAVER';
 
 export function allowsInternetTransport(mode: TransportMode | undefined): boolean {
   return mode !== 'BLUETOOTH_ONLY' && mode !== 'OFFLINE_ONLY';
+}
+
+export function allowsAutomaticBluetooth(mode: TransportMode | undefined): boolean {
+  return mode !== 'INTERNET_ONLY' && mode !== 'BATTERY_SAVER';
 }
 
 export interface TurnServer {
@@ -98,7 +102,7 @@ export function parseNetworkConfig(raw: string | null | undefined): NetworkConfi
     : structuredClone(DEFAULT_NETWORK_CONFIG.signaling);
 
   let mode: TransportMode = 'AUTOMATIC';
-  if (p.transportMode === 'BLUETOOTH_ONLY' || p.transportMode === 'OFFLINE_ONLY' || p.transportMode === 'INTERNET_ONLY') {
+  if (p.transportMode === 'BLUETOOTH_ONLY' || p.transportMode === 'OFFLINE_ONLY' || p.transportMode === 'INTERNET_ONLY' || p.transportMode === 'BATTERY_SAVER') {
     mode = p.transportMode;
   }
 

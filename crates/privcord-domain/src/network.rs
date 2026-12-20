@@ -27,6 +27,7 @@ pub enum TransportMode {
     BluetoothOnly,
     OfflineOnly,
     InternetOnly,
+    BatterySaver,
 }
 
 impl TransportMode {
@@ -35,16 +36,23 @@ impl TransportMode {
             "BLUETOOTH_ONLY" => Self::BluetoothOnly,
             "OFFLINE_ONLY" => Self::OfflineOnly,
             "INTERNET_ONLY" => Self::InternetOnly,
+            "BATTERY_SAVER" => Self::BatterySaver,
             _ => Self::Automatic,
         }
     }
 
     pub fn allows_internet(self) -> bool {
-        matches!(self, Self::Automatic | Self::InternetOnly)
+        matches!(
+            self,
+            Self::Automatic | Self::InternetOnly | Self::BatterySaver
+        )
     }
 
     pub fn allows_lan(self) -> bool {
-        matches!(self, Self::Automatic | Self::OfflineOnly)
+        matches!(
+            self,
+            Self::Automatic | Self::OfflineOnly | Self::BatterySaver
+        )
     }
 }
 
@@ -269,6 +277,7 @@ mod transport_policy_tests {
             ("BLUETOOTH_ONLY", TransportMode::BluetoothOnly, false, false),
             ("OFFLINE_ONLY", TransportMode::OfflineOnly, false, true),
             ("INTERNET_ONLY", TransportMode::InternetOnly, true, false),
+            ("BATTERY_SAVER", TransportMode::BatterySaver, true, true),
         ] {
             let json = format!(r#"{{"transportMode":"{name}"}}"#);
             let parsed = NetworkConfig::parse(Some(&json));

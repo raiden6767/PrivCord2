@@ -19,7 +19,7 @@
 //! | `privcord://notify`            | `{ conversation, sender, preview, silent }` | show a notification                           |
 
 use privcord_desktop_host::{native_signaling::NativeSignaling, sealed_file, DesktopHost};
-use privcord_domain::network::NetworkConfig;
+use privcord_domain::network::{NetworkConfig, TransportMode};
 use privcord_domain::signaling::PutKind;
 use privcord_ffi::{
     DatabaseKeyRead, GameTransportCallbacks, NotifierCallbacks, SecureStoreCallbacks, SignalKind,
@@ -151,6 +151,14 @@ fn apply_network(app: &AppHandle, saved: &Value) {
     native(app).configure(network, tor.then(|| crate::TOR_PROXY.to_owned()));
     if let Some(host) = host_of(app) {
         let _ = host.set_lan_enabled(!tor && config.transport_mode.allows_lan());
+        let _ = host.invoke(
+            "chat_tool",
+            &json!({
+                "action": "battery_idle",
+                "id": "",
+                "value": (config.transport_mode == TransportMode::BatterySaver).to_string(),
+            }),
+        );
     }
 }
 

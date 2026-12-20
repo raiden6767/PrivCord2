@@ -158,6 +158,14 @@ export function NetworkSettings({ engine, state }: { engine: ChatEngineApi | nul
           </button>
           <button
             type="button"
+            className={`button ${transportMode === 'BATTERY_SAVER' ? 'primary' : 'secondary'} small`}
+            aria-pressed={transportMode === 'BATTERY_SAVER'}
+            onClick={() => setTransportMode('BATTERY_SAVER')}
+          >
+            Battery saver
+          </button>
+          <button
+            type="button"
             className={`button ${transportMode === 'OFFLINE_ONLY' ? 'primary' : 'secondary'} small`}
             aria-pressed={transportMode === 'OFFLINE_ONLY'}
             onClick={() => setTransportMode('OFFLINE_ONLY')}
@@ -183,6 +191,7 @@ export function NetworkSettings({ engine, state }: { engine: ChatEngineApi | nul
         </div>
         <p className="muted small" style={{ marginTop: '4px' }}>
           {transportMode === 'AUTOMATIC' && 'Tries direct Bluetooth, then WebRTC P2P, then the relay outbox.'}
+          {transportMode === 'BATTERY_SAVER' && 'Pauses automatic Bluetooth searches and reduces idle connection attempts. You can still connect over Bluetooth manually.'}
           {transportMode === 'OFFLINE_ONLY' && 'Uses paired Bluetooth and local Wi-Fi between linked devices. Internet messaging is paused.'}
           {transportMode === 'BLUETOOTH_ONLY' && 'Uses Bluetooth for messaging. Local Wi-Fi and internet messaging are paused.'}
           {transportMode === 'INTERNET_ONLY' && 'Disables Bluetooth completely; uses WebRTC P2P and configured relays.'}
