@@ -107,6 +107,10 @@ pub enum FfiError {
     BackupUnreadable,
     #[error("backup belongs to someone else")]
     BackupNotYours,
+    #[error(
+        "The outgoing queue is full. Let pending messages deliver, or cancel some before sending."
+    )]
+    OutboxFull,
 }
 
 impl From<ErrorCode> for FfiError {
@@ -129,6 +133,7 @@ impl From<ErrorCode> for FfiError {
             ErrorCode::Crypto => Self::Crypto,
             ErrorCode::ShuttingDown => Self::ShuttingDown,
             ErrorCode::Busy => Self::Busy,
+            ErrorCode::OutboxFull => Self::OutboxFull,
             ErrorCode::NoSuchGroup => Self::NoSuchGroup,
             ErrorCode::GroupRefused => Self::GroupRefused,
             ErrorCode::GroupFull => Self::GroupFull,

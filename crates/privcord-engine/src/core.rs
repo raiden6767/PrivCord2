@@ -141,6 +141,8 @@ const IDLE_RELAY_RETRY_MS: i64 = 60_000;
 const LINK_HANDSHAKE_MS: i64 = 20_000;
 /// How long to wait for a delivery receipt before sending a message again.
 pub const RETRY_AFTER_MS: i64 = 20_000;
+/// Maximum pending recipient deliveries admitted by new sends on this device.
+pub const MAX_OUTBOX_ENTRIES: usize = 4_096;
 /// How long a file is left to arrive (and be acknowledged) before it is sent again.
 pub const FILE_RETRY_AFTER_MS: i64 = 120_000;
 /// How long to wait before offering a file again to someone who was busy receiving others.
@@ -1846,6 +1848,13 @@ impl Core {
         MessageId::new(format!("{}-{random}", author_tag(&own))).map_err(|_| ErrorCode::Crypto)
     }
 
+    fn require_outbox_room(&self, additional: usize) -> Result<(), ErrorCode> {
+        if additional > MAX_OUTBOX_ENTRIES.saturating_sub(self.outbox.len()) {
+            return Err(ErrorCode::OutboxFull);
+        }
+        Ok(())
+    }
+
     /// Write a message to someone. It is stored with its outbox entry in one atomic step, so a crash can never lose it
     /// or leave it half-recorded; it is then sent as soon as the link is up.
     pub fn send_message(
@@ -1873,6 +1882,7 @@ impl Core {
         if !to_self && !self.may_start_direct(peer) {
             return Err(ErrorCode::DirectNotAllowed);
         }
+        self.require_outbox_room(usize::from(!to_self))?;
         let reply = match reply_to {
             None => None,
             Some(id) => {
@@ -2787,6 +2797,7 @@ impl Core {
             .iter()
             .filter_map(|u| UserId::new(u.as_str()).ok())
             .collect();
+        self.require_outbox_room(recipients.len())?;
         let gid = GroupId::new(group_id).map_err(|_| ErrorCode::NoSuchGroup)?;
         let reply = match reply_to {
             None => None,
@@ -2906,6 +2917,16 @@ impl Core {
                 .unwrap_or_default(),
             ConversationId::Channel(_) => return Ok(()),
         };
+        let additional = recipients
+            .iter()
+            .filter(|r| {
+                !self
+                    .outbox
+                    .iter()
+                    .any(|o| &o.message_id == id && &o.recipient == *r)
+            })
+            .count();
+        self.require_outbox_room(additional)?;
         let now = self.now();
         let entries: Vec<OutboxEntry> = recipients
             .iter()
@@ -3074,6 +3095,7 @@ impl Core {
         {
             return Err(ErrorCode::BadFile);
         }
+        self.require_outbox_room(recipients.len())?;
         let reply = match reply_to {
             None => None,
             Some(id) => {

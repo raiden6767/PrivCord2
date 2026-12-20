@@ -82,6 +82,7 @@ export function friendly(error: unknown): string {
     ['NotAdmin', 'Only the person who made the group can do that.'],
     ['BadFile', 'That file could not be sent.'],
     ['DiskFull', 'There is not enough free space on this device for a file this big.'],
+    ['OutboxFull', 'The outgoing queue is full. Let pending messages deliver, or cancel some before sending.'],
     ['WeakPassphrase', 'Use a longer passphrase (at least 12 characters).'],
     ['BackupUnreadable', 'That backup could not be opened. Check the passphrase and the file.'],
     ['BackupNotYours', 'That backup belongs to a different identity.'],

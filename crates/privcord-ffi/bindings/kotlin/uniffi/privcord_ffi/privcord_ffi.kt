@@ -10719,6 +10719,12 @@ sealed class FfiException: kotlin.Exception() {
             get() = ""
     }
     
+    class OutboxFull(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+    
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<FfiException> {
         override fun lift(error_buf: RustBuffer.ByValue): FfiException = FfiConverterTypeFfiError.lift(error_buf)
@@ -10770,6 +10776,7 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             33 -> FfiException.WeakPassphrase()
             34 -> FfiException.BackupUnreadable()
             35 -> FfiException.BackupNotYours()
+            36 -> FfiException.OutboxFull()
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -10916,6 +10923,10 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
             )
+            is FfiException.OutboxFull -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
         }
     }
 
@@ -11059,6 +11070,10 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             }
             is FfiException.BackupNotYours -> {
                 buf.putInt(35)
+                Unit
+            }
+            is FfiException.OutboxFull -> {
+                buf.putInt(36)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
