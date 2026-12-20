@@ -11,7 +11,17 @@ class TransportModeTest {
             TransportMode.BLUETOOTH_ONLY to (false to false),
             TransportMode.OFFLINE_ONLY to (false to true),
             TransportMode.INTERNET_ONLY to (true to false),
+            TransportMode.BATTERY_SAVER to (true to true),
         )
         assertEquals(expected, TransportMode.entries.associateWith { it.allowsInternet to it.allowsLan })
+    }
+
+    @Test
+    fun batterySaverPausesPassiveBluetooth() {
+        val enabled = TransportMode.entries.filter { it.allowsPassiveBluetooth }
+        assertEquals(
+            listOf(TransportMode.AUTOMATIC, TransportMode.BLUETOOTH_ONLY, TransportMode.OFFLINE_ONLY),
+            enabled,
+        )
     }
 }

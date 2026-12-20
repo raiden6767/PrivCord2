@@ -26,3 +26,9 @@ Rolling back this change requires selecting Automatic or Bluetooth only before u
 Desktop and Android close the competing transport when dedicated LAN takes over. A failed desktop LAN write is reported to the engine while that session is still registered, so the same authenticated frame cannot be forwarded over a different socket. The next session starts its own handshake and drains the existing outbox.
 
 The desktop integration test uses two real Rust engines with in-memory transports. It pauses an active WebRTC session, queues a message, then asserts one delivery and an acknowledgment after a Bluetooth session is established. A loopback WebSocket test covers native relay shutdown and restart. Run the Android unit suite and the physical-device matrix before release.
+
+## Battery saver
+
+Battery saver uses the existing idle policy to slow the engine when there is no pending delivery or file transfer. When relays are available, it saves direct connection attempts for focused conversations and queued work. It pauses automatic Bluetooth discovery and Android mesh participation while keeping manual Bluetooth, same-account LAN, and internet messaging available. Leaving the mode restores automatic discovery and the saved mesh preference. Existing direct Bluetooth sessions remain usable.
+
+Desktop sends a cancellation request for an automatic scan already in progress. A driver can take until its scan timeout to release the radio. The runtime rejects any late result from the canceled attempt. Battery use still needs to be measured on physical devices before setting a device-specific budget. Set Automatic before reverting to a build that predates this mode.

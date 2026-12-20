@@ -337,7 +337,13 @@ impl Worker {
             Cmd::Configure { config, socks } => {
                 // The same settings again (the page sends them on every settings change, even a theme): keep the open
                 // sockets, or live signaling sent while they reconnect is lost.
-                if config == self.config && socks == self.socks && !self.sockets.is_empty() {
+                if config.signaling == self.config.signaling
+                    && config.transport_mode.allows_internet()
+                        == self.config.transport_mode.allows_internet()
+                    && socks == self.socks
+                    && !self.sockets.is_empty()
+                {
+                    self.config = config;
                     return;
                 }
                 // New settings: close everything and listen again, on the new relays, for every mailbox we had.

@@ -10,6 +10,7 @@
  *    repeated the moment the relays come online.
  */
 import {
+  allowsAutomaticBluetooth,
   allowsInternetTransport,
   classifyPath,
   decodeBlob,
@@ -147,6 +148,7 @@ export class HostedRuntime {
   private readonly heard = new Set<string>();
   private readonly ble = new Map<string, BleLike>();
   private bleBusy = false;
+  private automaticBle?: { peer: string; link: BleLike };
   private readonly bleNext = new Map<string, { at: number; attempt: number }>();
   private readonly unsubscribe: (() => void)[] = [];
   private ownUid = '';
@@ -302,6 +304,13 @@ export class HostedRuntime {
         this.closeLink(peer, true);
       }
     }
+    const search = this.automaticBle;
+    if (!allowsAutomaticBluetooth(network.transportMode) && search &&
+        !search.link.isOpen && this.ble.get(search.peer) === search.link) {
+      this.automaticBle = undefined;
+      this.ble.delete(search.peer);
+      search.link.close();
+    }
     if (network.transportMode === 'INTERNET_ONLY' || !network.bluetooth) {
       for (const [peer, link] of [...this.ble]) {
         const wasOpen = link.isOpen;
@@ -332,7 +341,7 @@ export class HostedRuntime {
   async connectBluetooth(peer: string, manual = true): Promise<void> {
     const network = this.o.network();
     if (this.stopped) throw new Error('The engine is not ready yet.');
-    if (network.transportMode === 'INTERNET_ONLY' || (!manual && !network.bluetooth)) {
+    if (network.transportMode === 'INTERNET_ONLY' || (!manual && (!network.bluetooth || !allowsAutomaticBluetooth(network.transportMode)))) {
       throw new Error('Bluetooth is disabled by the current connection settings.');
     }
     if (this.isOpen(peer) || this.ble.get(peer)?.isOpen) return;
@@ -346,11 +355,12 @@ export class HostedRuntime {
     const eligible = () => {
       const current = this.o.network();
       return !this.stopped && current.transportMode !== 'INTERNET_ONLY' &&
-        (manual || current.bluetooth) && !this.isOpen(peer) && !this.links.get(peer)?.manual;
+        (manual || (current.bluetooth && allowsAutomaticBluetooth(current.transportMode))) && !this.isOpen(peer) && !this.links.get(peer)?.manual;
     };
     const handlers: BleHandlers = {
       onOpen: () => {
         if (!link) return;
+        if (this.automaticBle?.link === link) this.automaticBle = undefined;
         if (this.ble.get(peer) !== link || !eligible()) {
           if (this.ble.get(peer) === link) this.ble.delete(peer);
           link.close();
@@ -372,6 +382,7 @@ export class HostedRuntime {
         this.o.changed();
       },
       onClose: () => {
+        if (this.automaticBle?.link === link) this.automaticBle = undefined;
         if (this.ble.get(peer) !== link) return;
         this.ble.delete(peer);
         diag('ble', 'nearby link closed');
@@ -395,9 +406,11 @@ export class HostedRuntime {
       const secretHex = await this.o.engine.call<string>('ble_secret', { peer });
       if (!eligible()) throw new Error('Bluetooth search was cancelled.');
       this.ble.set(peer, link);
+      if (!manual) this.automaticBle = { peer, link };
       await link.connect(Uint8Array.from(secretHex.match(/../g) ?? [], (h) => Number.parseInt(h, 16)));
     } catch (error) {
       diag('ble', 'nearby search ended without a link', `manual=${manual}`);
+      if (this.automaticBle?.link === link) this.automaticBle = undefined;
       if (this.ble.get(peer) === link) this.ble.delete(peer);
       link?.close();
       throw error;
@@ -409,7 +422,7 @@ export class HostedRuntime {
   /** The engine asked for a dial: try Bluetooth too (one search at a time, backing off), as the old engine did. */
   private maybeBluetooth(peer: string): void {
     const network = this.o.network();
-    if (network.transportMode === 'INTERNET_ONLY' || !network.bluetooth || this.bleBusy || this.ble.get(peer)?.isOpen || this.isOpen(peer)) return;
+    if (!allowsAutomaticBluetooth(network.transportMode) || !network.bluetooth || this.bleBusy || this.ble.get(peer)?.isOpen || this.isOpen(peer)) return;
     const now = this.now();
     if (this.ble.size || this.links.get(peer)?.manual) return;
     const next = this.bleNext.get(peer) ?? { at: 0, attempt: 0 };

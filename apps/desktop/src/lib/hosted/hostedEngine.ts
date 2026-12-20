@@ -319,6 +319,7 @@ export class HostedChatEngine implements ChatEngineApi {
         this.offFocus = () => window.removeEventListener('focus', zone);
       }
       const network = this.deps.network();
+      await this.chatTool('battery_idle', '', String(network.transportMode === 'BATTERY_SAVER')).catch(() => undefined);
       await this.engine.call('set_store_forward', {
         value: allowsInternetTransport(network.transportMode) && (network.storeForward || network.torMode === true),
       }).catch(() => undefined);
@@ -1041,6 +1042,7 @@ export class HostedChatEngine implements ChatEngineApi {
   reloadNetwork(): void {
     this.runtime?.reloadNetwork();
     const network = this.deps.network();
+    void this.chatTool('battery_idle', '', String(network.transportMode === 'BATTERY_SAVER')).catch(() => undefined);
     void this.engine.call('set_store_forward', {
       value: allowsInternetTransport(network.transportMode) && (network.storeForward || network.torMode === true),
     }).catch(() => undefined);
