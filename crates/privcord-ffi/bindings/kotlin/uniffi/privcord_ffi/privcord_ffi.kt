@@ -1224,6 +1224,8 @@ internal open class UniffiVTableCallbackInterfaceTransportCallbacks(
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1607,6 +1609,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_privcord_ffi_fn_func_server_fingerprint(`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_privcord_ffi_fn_func_server_verify_capabilities(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`proof`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_privcord_ffi_fn_func_server_verify_proof(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`sig`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun ffi_privcord_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1732,6 +1736,8 @@ internal interface UniffiLib : Library {
     fun uniffi_privcord_ffi_checksum_func_self_test(
     ): Short
     fun uniffi_privcord_ffi_checksum_func_server_fingerprint(
+    ): Short
+    fun uniffi_privcord_ffi_checksum_func_server_verify_capabilities(
     ): Short
     fun uniffi_privcord_ffi_checksum_func_server_verify_proof(
     ): Short
@@ -2070,6 +2076,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_privcord_ffi_checksum_func_server_fingerprint() != 4302.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_privcord_ffi_checksum_func_server_verify_capabilities() != 21199.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_privcord_ffi_checksum_func_server_verify_proof() != 187.toShort()) {
@@ -12794,6 +12803,18 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_server_fingerprint(
         FfiConverterString.lower(`key`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Checks the server's signed capability response against the current challenge.
+         */ fun `serverVerifyCapabilities`(`key`: kotlin.String, `nonce`: kotlin.String, `proof`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_server_verify_capabilities(
+        FfiConverterString.lower(`key`),FfiConverterString.lower(`nonce`),FfiConverterString.lower(`proof`),_status)
 }
     )
     }

@@ -2782,6 +2782,12 @@ pub fn server_verify_proof(key: String, nonce: String, sig: String) -> bool {
     privcord_crypto::server_identity::verify_proof(&key, &nonce, &sig)
 }
 
+/// Checks the server's signed capability response against the current challenge.
+#[uniffi::export]
+pub fn server_verify_capabilities(key: String, nonce: String, proof: String) -> bool {
+    privcord_crypto::server_identity::verify_capabilities(&key, &nonce, &proof)
+}
+
 /// Version of the Rust core inside this build.
 #[uniffi::export]
 pub fn core_version() -> String {

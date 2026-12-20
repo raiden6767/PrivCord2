@@ -1260,11 +1260,19 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
     )
     settings.servers.forEach { server ->
         val info = com.duochat.app.data.MyServerState.get(server.base)
+        val status = when {
+            info == null -> "Checking…"
+            info.error != null -> info.error
+            info.capabilitiesVerified -> {
+                val roles = listOfNotNull("messages".takeIf { info.relay }, "calls".takeIf { info.turn != null })
+                if (roles.isEmpty()) "Verified server. No messaging or call relay."
+                else "Verified server. Available for ${roles.joinToString(" and ")}."
+            }
+            info.turn != null -> "Connected. Calls can use its relay."
+            else -> "Connected. Messages only."
+        }
         Spacer(Modifier.height(6.dp))
-        DetailRow(
-            server.name,
-            info?.error ?: if (info == null) "Checking\u2026" else if (info.turn != null) "Connected. Calls can use its relay." else "Connected. Messages only.",
-        )
+        DetailRow(server.name, status)
         info?.identity?.takeIf { it.state != com.duochat.app.data.ServerIdentity.State.CHANGED }?.let { id ->
             Text(
                 when (id.state) {
@@ -1284,7 +1292,7 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
         DuoTextField(
             value = address,
             onValueChange = { address = it },
-            label = { Text("Server address") },
+            label = { Text("Server address or bootstrap link") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1309,17 +1317,39 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
             onClick = {
                 busy = true
                 error = null
+                val input = address
+                val suppliedToken = token.trim()
+                val origins = com.duochat.app.data.MyServer.candidates(input)
+                val prior = settings.servers.firstOrNull { it.base in origins }
                 scope.launch {
                     val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching { com.duochat.app.data.MyServer.discover(address, token.trim(), com.duochat.app.data.MyServer::httpGet) }
+                        runCatching {
+                            com.duochat.app.data.MyServer.discover(
+                                input, suppliedToken, com.duochat.app.data.MyServer::httpGet,
+                                pinned = prior?.key.orEmpty(), capabilitiesRequired = prior?.capabilitiesRequired == true,
+                                configuredBase = prior?.base,
+                            )
+                        }
                     }
                     busy = false
                     result.onSuccess { (saved, info) ->
-                        com.duochat.app.data.MyServerState.set(saved.base, info)
-                        onUpdateSettings { copy(servers = (servers.filter { it.base != saved.base } + saved).takeLast(com.duochat.app.data.MyServer.MAX_SERVERS)) }
-                        address = ""
-                        token = ""
-                        needsToken = false
+                        onUpdateSettings {
+                            val match = servers.firstOrNull { it.base == saved.base }
+                            if ((match != null && match.key.isNotEmpty() && match.key != saved.key) ||
+                                (match?.capabilitiesRequired == true && !saved.capabilitiesRequired)
+                            ) {
+                                error = "The saved server changed during this check. Try again."
+                                this
+                            } else {
+                                com.duochat.app.data.MyServerState.set(saved.base, info)
+                                copy(servers = (servers.filter { it.base != saved.base } + saved).takeLast(com.duochat.app.data.MyServer.MAX_SERVERS))
+                            }
+                        }
+                        if (error == null) {
+                            address = ""
+                            token = ""
+                            needsToken = false
+                        }
                     }.onFailure {
                         val kind = (it as? com.duochat.app.data.MyServerException)?.kind
                         if (kind == com.duochat.app.data.MyServerException.Kind.NEEDS_TOKEN || kind == com.duochat.app.data.MyServerException.Kind.UNAUTHORIZED) needsToken = true

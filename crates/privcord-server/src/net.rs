@@ -46,6 +46,7 @@ pub struct App {
     access_changed: tokio::sync::watch::Sender<()>,
     storage_slots: Arc<tokio::sync::Semaphore>,
     turn_asks: Mutex<HashMap<String, (u32, u64)>>,
+    node_probes: Mutex<crate::node::ProbeBudget>,
     mgmt_asks: Mutex<HashMap<String, (u32, u64)>>,
     /// Addresses refused by the management API (`blockip`): the relay, the Nostr relay and TURN (credentials and logins).
     blocked_ips: std::sync::RwLock<std::collections::HashSet<std::net::IpAddr>>,
@@ -121,6 +122,7 @@ impl App {
             access_changed: tokio::sync::watch::channel(()).0,
             storage_slots: Arc::new(tokio::sync::Semaphore::new(16)),
             turn_asks: Mutex::new(HashMap::new()),
+            node_probes: Mutex::default(),
             mgmt_asks: Mutex::new(HashMap::new()),
             blocked_ips: std::sync::RwLock::new(std::collections::HashSet::new()),
             admin: std::sync::OnceLock::new(),
@@ -368,6 +370,10 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/turn", get(turn_credentials).options(preflight))
         .route("/identity", get(identity_page).options(preflight))
         .route("/identity/prove", get(identity_prove).options(preflight))
+        .route(
+            "/identity/capabilities",
+            get(identity_capabilities).options(preflight),
+        )
         .route("/trust", get(trust_page).options(preflight))
         .route("/tunnel", get(tunnel_socket))
         .route("/join", get(join_page).post(join_post))
@@ -456,6 +462,7 @@ async fn about(State(app): State<Arc<App>>) -> Json<Value> {
         "name": "privcord-server",
         "version": env!("CARGO_PKG_VERSION"),
         "roles": roles,
+        "capability_proof_version": 1,
         "admin": c.server.admin_contact,
         "requires_token": app.requires_token(),
         "relay": app.relay.as_ref().map(|r| json!({
@@ -648,6 +655,54 @@ async fn identity_prove(
     }
     let key = app.identity.public_hex();
     Json(json!({ "key": key, "nonce": nonce, "sig": app.identity.prove(nonce) })).into_response()
+}
+
+/// A challenge-bound inventory of this server's enabled roles.
+async fn identity_capabilities(
+    State(app): State<Arc<App>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    axum::extract::Query(q): axum::extract::Query<HashMap<String, String>>,
+) -> Response {
+    use crate::node::{Capabilities, SignedCapabilities};
+
+    let Some(nonce) = q
+        .get("nonce")
+        .filter(|nonce| crate::node::valid_nonce(nonce))
+    else {
+        return (
+            StatusCode::BAD_REQUEST,
+            "nonce: 16 to 64 hexadecimal characters",
+        )
+            .into_response();
+    };
+    let ip = client_addr(addr, &headers, &app.cfg.server, &app.trusted_proxies);
+    if app.ip_blocked(ip) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let admitted = app
+        .node_probes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .admit(ip, app.started.elapsed().as_secs());
+    if !admitted {
+        return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "60")]).into_response();
+    }
+    let caps = Capabilities {
+        relay: app.relay.is_some(),
+        mailbox: app
+            .relay
+            .as_ref()
+            .is_some_and(|relay| relay.store_and_forward()),
+        nostr: app.cfg.nostr.enabled,
+        turn: app.turn.is_some(),
+        requires_token: app.requires_token(),
+    };
+    (
+        [("cache-control", "no-store")],
+        Json(SignedCapabilities::new(&app.identity, nonce, caps)),
+    )
+        .into_response()
 }
 
 /// What this server itself vouches for and has revoked. Each statement proves itself, so a copy is as good as the original.

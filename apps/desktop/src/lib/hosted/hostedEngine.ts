@@ -569,6 +569,10 @@ export class HostedChatEngine implements ChatEngineApi {
     return this.engine.call<boolean>('server_verify_proof', { key, nonce, sig }).catch(() => false);
   }
 
+  async serverVerifyCapabilities(key: string, nonce: string, proof: string): Promise<boolean> {
+    return this.engine.call<boolean>('server_verify_capabilities', { key, nonce, proof }).catch(() => false);
+  }
+
   async serverFingerprint(key: string): Promise<string> {
     return this.engine.call<string>('server_fingerprint', { key }).catch(() => '');
   }

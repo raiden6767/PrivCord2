@@ -2,19 +2,19 @@
   <img src="docs/brand/privcord-icon.png" alt="PrivCord logo: a yellow letter P shaped like a chat bubble, on a near-black background" width="128">
 </p>
 
-# PrivCord — encrypted peer-to-peer messenger for Android, Windows and Linux
+# PrivCord2 — development of the PrivCord encrypted messenger
 
-[![CI](https://github.com/raiden6767/PrivCord/actions/workflows/ci.yml/badge.svg)](https://github.com/raiden6767/PrivCord/actions/workflows/ci.yml)
+[![CI](https://github.com/raiden6767/PrivCord2/actions/workflows/ci.yml/badge.svg)](https://github.com/raiden6767/PrivCord2/actions/workflows/ci.yml)
 ![Platforms: Android, Windows, and Linux](https://img.shields.io/badge/platforms-Android%20%7C%20Windows%20%7C%20Linux-blue)
 ![Rust engine](https://img.shields.io/badge/engine-Rust-orange)
 ![End-to-end encrypted](https://img.shields.io/badge/chats-end--to--end%20encrypted-brightgreen)
 ![License: PC-NC](https://img.shields.io/badge/license-PC--NC%20(source--available)-lightgrey)
 
-**PrivCord is an independent, end-to-end encrypted messenger for Android, Windows, and Linux.** You can chat without a phone number or email address. Scan a QR code or exchange six words to start an end-to-end encrypted conversation. Send voice notes, share files up to 2 GB in direct chats, and sync messages between your phone and computer.
+**PrivCord2 is the development repository for PrivCord, an end-to-end encrypted messenger for Android, Windows, and Linux.** You can chat without a phone number or email address. Scan a QR code or exchange six words to start a conversation. Send voice notes, share files up to 2 GB in direct chats, and sync messages between your phone and computer.
 
 The Android app uses Kotlin and Jetpack Compose. The Windows and Linux apps use Tauri and React. All three share a [Rust messaging engine](crates/privcord-engine).
 
-PrivCord connects devices directly over WebRTC when possible. You can run your own relay for offline delivery and TURN for connections that need help. Android also has an experimental Bluetooth mesh for nearby messaging without internet access.
+PrivCord connects devices directly over WebRTC when possible. Self-hosted relays can hold sealed messages for offline contacts, and TURN can assist connections on restrictive networks. Android also has an experimental Bluetooth mesh for nearby messaging without internet access.
 
 [Official website](https://raiden6767.github.io/PrivCord/)
  · [Download Android APK](https://github.com/raiden6767/PrivCord/releases/tag/Android)
@@ -28,9 +28,17 @@ PrivCord connects devices directly over WebRTC when possible. You can run your o
   <img src="docs/screenshots/group-chat-dark.png" alt="PrivCord desktop: an encrypted group chat and the chat list, in the dark theme" width="760">
 </p>
 
-**Quick links:** [Download](#get-it) · [Features](#what-you-can-do) · [How it connects](#how-it-connects-and-what-it-needs) ·
+**Quick links:** [Current development](#current-development-in-privcord2) · [Download](#get-it) · [Features](#what-you-can-do) · [How it connects](#how-it-connects-and-what-it-needs) · [Self-hosted discovery](#self-hosted-discovery-and-failover) ·
 [Compare](#how-privcord-compares) · [FAQ](#frequently-asked-questions) · [Security and algorithms](#algorithms-and-constants) ·
 [For developers](#for-developers) · [License](#license-and-credit)
+
+## Current development in PrivCord2
+
+| Work | Status |
+|---|---|
+| **Messaging interoperability** · PRD 001 | The shared engine defines a protocol adapter boundary, protocol-specific identities, and rules for sending based on each conversation's capabilities. Live BitChat and external Nostr messaging adapters are pending. [PRD](docs/INTEROPERABILITY_PRD.md) · [Implementation and audit](docs/INTEROPERABILITY.md) |
+| **Adaptive delivery** · PRD 002 | Draft pull requests cover offline transport, recovery of queued messages after an authenticated route change, bounded outbox admission, and Battery Saver. [Offline transport](https://github.com/raiden6767/PrivCord2/pull/12) · [Delivery recovery](https://github.com/raiden6767/PrivCord2/pull/13) · [Outbox capacity](https://github.com/raiden6767/PrivCord2/pull/14) · [Battery Saver](https://github.com/raiden6767/PrivCord2/pull/15) |
+| **Distributed networking** · PRD 003 | Draft changes cover signed server capabilities, pinned HTTPS bootstrap links for self-hosted servers, independent discovery checks, and controlled relay failover. Public bootstrap discovery, private network isolation and physical-device validation are still open. [PRD](docs/DISTRIBUTED_NETWORK_PRD.md) · [Implementation and test results](docs/DISTRIBUTED_NETWORK.md) |
 
 ## What you can do
 
@@ -124,9 +132,21 @@ address and when you connect), never message content. Change them under *Setting
 your own: [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The app shows the real connection type
 (*direct*, *relayed*, *Bluetooth*), measured from the live connection.
 
+### Self-hosted discovery and failover
+
+The distributed networking work in PrivCord2 lets Android and desktop users add up to four self-hosted servers
+under **Settings → Network → Use my server**. Paste the server address or a bootstrap link from an operator
+you trust. A bootstrap link pins the operator's server key before the app connects. The app verifies a fresh
+signed response before using the node's advertised message relay or TURN service.
+
+The app checks saved servers independently. If one node is down or fails verification, other eligible routes
+can still carry traffic. A controlled two-relay test delivered a sealed message after one relay shut down.
+Public bootstrap directories, isolated private networks and physical-device failover testing remain in progress.
+Setup instructions and test conditions are in the [distributed network guide](docs/DISTRIBUTED_NETWORK.md).
+
 ## Get it
 
-Choose the installer for your device. These links point to the latest published GitHub release for each platform.
+Choose the installer for your device. These downloads are published by the original PrivCord repository. PrivCord2 changes under review are available through this repository's pull requests and CI artifacts.
 
 | Platform | Download |
 | --- | --- |
@@ -199,17 +219,17 @@ the operating system's key store.
 
 ## Architecture
 
-PrivCord is one set of rules (identity, contacts, delivery, groups, files, channels, mesh) with thin platform
-shells around it. The rules exist in three places today:
+The Rust engine owns messaging state, shared delivery rules and protocol adapters. Each app host integrates
+its platform's networking, secure storage and interface.
 
-| Implementation | Where | Used by |
+| Implementation | Where | Responsibilities |
 |---|---|---|
-| **Rust engine** (the target) | `crates/` | Android "rust" build and the Windows app (its only engine) |
-| TypeScript protocol | `packages/protocol`, `apps/desktop/src/lib` | Desktop app |
-| Kotlin protocol | `apps/android/.../{data,security,engine,groups,p2p}` | Nothing at runtime: the Android app runs the Rust engine; kept for its tests and as the reference it was ported from |
+| **Rust messaging engine** | `crates/privcord-engine`, `crates/privcord-domain`, `crates/privcord-crypto` | Identity, contacts, delivery, groups, link protocols and external adapter boundaries |
+| **Desktop host** | `apps/desktop`, `crates/privcord-desktop-host`, `packages/protocol` | React interface, Tauri integration, native signaling and shared TypeScript protocol utilities |
+| **Android host** | `apps/android`, `crates/privcord-ffi` | Compose interface, UniFFI bindings, platform radios, keystore and background work |
+| **Self-hosted server** | `crates/privcord-server` | Native relay and mailbox storage, optional Nostr and TURN, node identity and administration |
 
-The three are kept in step by shared test vectors (`docs/*-vectors.json`): the Rust crates both produce vectors
-the TypeScript tests open, and open vectors the TypeScript code produced. CI checks both directions.
+Shared protocol test vectors live in `docs/*-vectors.json`. CI checks interoperability between Rust and TypeScript implementations where shared vectors apply.
 
 ### Layers (what each one does)
 
@@ -328,7 +348,8 @@ The browser build uses a development store that is **not encrypted at rest** and
 [Connectivity](docs/CONNECTIVITY.md) · [Identity and recovery](docs/IDENTITY_AND_RECOVERY.md) ·
 [Bluetooth](docs/BLE_TRANSPORT.md) · [Channels and mesh](docs/CHANNELS_AND_MESH.md) · [Deployment](docs/DEPLOYMENT.md) ·
 [Rust engine](docs/rust/README.md) · [Rust on Android](docs/rust/ANDROID.md) · [Emergency deletion and panic wipe](docs/EMERGENCY_DELETION.md) · [Relay (TURN) server kit](docs/turn-server/docker-compose.yml) · [Bluetooth mesh field test](docs/MESH_FIELD_TEST.md) · [Known limitations](docs/KNOWN_LIMITATIONS.md) ·
-[Android status](docs/ANDROID_STATUS.md) · [Security policy](SECURITY.md)
+[Android status](docs/ANDROID_STATUS.md) · [Messaging interoperability](docs/INTEROPERABILITY.md) ·
+[Distributed networking](docs/DISTRIBUTED_NETWORK.md) · [Security policy](SECURITY.md)
 
 ## Status: what is tested, and what is not
 
@@ -345,8 +366,10 @@ The browser build uses a development store that is **not encrypted at rest** and
 | Windows installer | Built by CI | Run on a clean machine; signing |
 | App lock | Desktop: passkey flow against a virtual authenticator. Android: the lock rules | **Real Windows Hello and real Android biometric prompts** |
 | Relay | Automated tests | Docker image, production TLS |
+| Distributed discovery and failover | Pinned capability checks, a stalled discovery request, native delivery after a loopback relay shutdown, and self-hosted process restart | Independent internet providers, private network isolation and physical-device failover |
 
-Not available: push notifications, files over Bluetooth, and the mesh on Windows
+Android supports optional UnifiedPush wakeups through a configured distributor and a compatible relay.
+Files over Bluetooth and the mesh on Windows remain outside current support
 ([docs/CHANNELS_AND_MESH.md](docs/CHANNELS_AND_MESH.md), [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md)).
 In the Android Rust build, file progress shows while receiving only, friends' blockers are not explained, and manual
 connection codes (`RUST1:`) only work between two Rust builds.

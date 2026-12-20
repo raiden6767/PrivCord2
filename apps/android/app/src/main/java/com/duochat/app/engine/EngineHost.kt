@@ -11,9 +11,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Where the running chat engine lives. It belongs to the process, not to the screen: when the screen is closed with
@@ -28,6 +32,7 @@ object EngineHost {
     private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var scope: CoroutineScope? = null
     private var networkWatching = false
+    private val discoveryRetry = Channel<Unit>(Channel.CONFLATED)
 
     // Activity, service, JobService, and notification actions change ownership on the main thread.
     @Volatile private var startedScreens = 0
@@ -190,25 +195,44 @@ object EngineHost {
         }
         // The servers added with "Use my server": asked again when a login is about to run out.
         newScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            var retryFailures = false
             while (true) {
-                var changed = false
                 // Tor mode: this phone makes no direct request to anyone (the relay sockets go through Tor; this HTTP call
                 // does not), so what a server offers is not asked for. Pinned servers still require a current proof.
                 val servers = if (settings.settings.value.network.torMode) emptyList() else settings.settings.value.servers
-                for (server in servers) {
-                    val before = com.duochat.app.data.MyServerState.get(server.base)
-                    if (!com.duochat.app.data.MyServer.needsRefresh(before)) continue
-                    val after = com.duochat.app.data.MyServer.refresh(server, before, com.duochat.app.data.MyServer::httpGet)
+                // Publish each result as it arrives. The settings cap the number of probes.
+                channelFlow {
+                    for (server in servers) {
+                        val before = com.duochat.app.data.MyServerState.get(server.base)
+                        if (!com.duochat.app.data.MyServer.needsRefresh(before) && !(retryFailures && before?.error != null)) continue
+                        launch {
+                            val after = com.duochat.app.data.MyServer.refresh(server, before, com.duochat.app.data.MyServer::httpGet)
+                            send(server to after)
+                        }
+                    }
+                }.collect { (server, after) ->
+                    val latest = settings.settings.value
+                    if (latest.network.torMode || server !in latest.servers) return@collect
                     com.duochat.app.data.MyServerState.set(server.base, after)
                     // A server added before it had an identity (or by an older app) is pinned the first time it proves one.
                     val id = after.identity
-                    if (id != null && id.state == com.duochat.app.data.ServerIdentity.State.NEW && server.key.isEmpty()) {
-                        settings.update { copy(servers = this.servers.map { if (it.base == server.base && it.key.isEmpty()) it.copy(key = id.key) else it }) }
+                    if (after.error == null && id != null && id.key.isNotEmpty() &&
+                        (server.key.isEmpty() || (after.capabilitiesVerified && !server.capabilitiesRequired))
+                    ) {
+                        settings.update {
+                            copy(servers = this.servers.map {
+                                if (it == server) {
+                                    it.copy(key = id.key, capabilitiesRequired = it.capabilitiesRequired || after.capabilitiesVerified)
+                                } else it
+                            })
+                        }
                     }
-                    changed = true
+                    created.reloadNetwork()
                 }
-                if (changed) created.reloadNetwork()
-                kotlinx.coroutines.delay(5 * 60_000L)
+                retryFailures = withTimeoutOrNull(5 * 60_000L) {
+                    discoveryRetry.receive()
+                    true
+                } ?: false
                 // Screen closed or quiet for a while: let the relay sockets ping slower.
                 engine?.onPingPolicyChanged()
             }
@@ -259,6 +283,7 @@ object EngineHost {
                     BackgroundPolicy.refresh()
                     if (changed) {
                         Diag.log("net", "default network changed", "")
+                        discoveryRetry.trySend(Unit)
                         scope?.launch { engine?.onNetworkAvailable() }
                     }
                 }
@@ -275,7 +300,10 @@ object EngineHost {
                     }
                     unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
                     Diag.log("net", "network capabilities", "kind=$kind validated=$validated")
-                    if (restored) scope?.launch { engine?.onNetworkAvailable() }
+                    if (restored) {
+                        discoveryRetry.trySend(Unit)
+                        scope?.launch { engine?.onNetworkAvailable() }
+                    }
                 }
 
                 override fun onLost(network: Network) {
