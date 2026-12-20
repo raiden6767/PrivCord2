@@ -28,8 +28,8 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
     try {
       const origins = candidates(address);
       const prior = loadMyServers().find((s) => origins.includes(s.base));
-      const found = await discover(prior?.base ?? address, token.trim(), (url, init) => fetch(url, init),
-        Date.now(), prior?.key, prior?.capabilitiesRequired);
+      const found = await discover(address, token.trim(), (url, init) => fetch(url, init),
+        Date.now(), prior?.key, prior?.capabilitiesRequired, prior?.base);
       const current = loadMyServers();
       const match = current.find((s) => s.base === found.saved.base);
       if ((match?.key && match.key !== found.saved.key) || (match?.capabilitiesRequired && !found.saved.capabilitiesRequired)) {
@@ -108,7 +108,7 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
       {servers.length < MAX_SERVERS && (
         <form onSubmit={(e) => void add(e)}>
           <label className="field">
-            <span>Server address</span>
+            <span>Server address or bootstrap link</span>
             <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="relay.example.com" autoCapitalize="off" spellCheck={false} aria-invalid={Boolean(error)} />
           </label>
           {(needsToken || token) && (

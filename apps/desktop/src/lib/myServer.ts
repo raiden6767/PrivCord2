@@ -91,6 +91,16 @@ export function candidates(input: string): string[] {
   return [];
 }
 
+/** A provisioned bootstrap address carries the expected public key in a local URL fragment. */
+function bootstrapAddress(input: string): { base: string; key: string } | null {
+  if (!/#privcord-node/i.test(input)) return null;
+  const match = /^(https:\/\/[^/?#@\\\s]+)\/?#privcord-node=([0-9a-fA-F]{64})$/.exec(input.trim());
+  if (!match) {
+    throw new MyServerError('Use an HTTPS bootstrap address with a valid server public key.', 'invalid');
+  }
+  return { base: match[1]!, key: match[2]!.toLowerCase() };
+}
+
 /** Plain http is for this machine and private networks only: a token must never cross the internet unencrypted. */
 export function isPrivateHost(base: string): boolean {
   const host = base.replace(/^https?:\/\//i, '').replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
@@ -269,8 +279,14 @@ export async function discover(
   now = Date.now(),
   pinned?: string,
   capabilitiesRequired = false,
+  configuredBase?: string,
 ): Promise<{ saved: SavedServer; info: ServerInfo }> {
-  const tries = candidates(input);
+  const bootstrap = bootstrapAddress(input);
+  if (bootstrap && pinned && bootstrap.key !== pinned) {
+    throw new MyServerError('This bootstrap address specifies a different key from the saved server.', 'identity-changed');
+  }
+  const expectedKey = bootstrap?.key ?? pinned;
+  const tries = candidates(bootstrap?.base ?? configuredBase ?? input);
   if (tries.length === 0) throw new MyServerError('Type the server’s address, for example relay.example.com.', 'invalid');
   let last: MyServerError | null = null;
   for (const base of tries) {
@@ -281,15 +297,15 @@ export async function discover(
       // What the server offers is public, so it is read without the token; who is answering is checked before the token goes anywhere.
       const about = parseAbout(await getJson(fetchImpl, `${base}/.well-known/privcord-server`, ''));
       if (!about) throw new MyServerError('That address answers, but it is not a PrivCord server.', 'not-privcord');
-      const identity = await checkIdentity(fetchImpl, base, pinned);
-      const roles = await checkCapabilities(fetchImpl, base, identity, about.capability_proof_version, capabilitiesRequired);
+      const identity = await checkIdentity(fetchImpl, base, expectedKey);
+      const roles = await checkCapabilities(fetchImpl, base, identity, about.capability_proof_version, capabilitiesRequired || bootstrap !== null);
       const requiresToken = roles?.requires_token ?? (about.requires_token === true);
       if (requiresToken && !token) {
         throw new MyServerError('This server needs an access token. Ask the person who runs it.', 'needs-token');
       }
       const turnPath = !roles && typeof about.turn?.credentials === 'string' ? about.turn.credentials : '/turn';
       const turn = (roles?.turn ?? Boolean(about.turn)) ? await loadTurn(fetchImpl, base, token, turnPath, now) : null;
-      const key = identity.key || pinned || '';
+      const key = identity.key || expectedKey || '';
       const saved: SavedServer = { base, token, name: base.replace(/^https?:\/\//, ''), ...(key ? { key } : {}),
         ...(roles ? { capabilitiesRequired: true } : {}) };
       return {

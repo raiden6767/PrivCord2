@@ -338,7 +338,7 @@ async fn pinned_node_capabilities_verify_across_two_independent_servers() {
     assert!(second.capabilities.relay && second.capabilities.mailbox);
     assert!(second.capabilities.requires_token && !second.capabilities.turn);
     let base = format!("http://{}", b.addr);
-    let pin = key_b.clone();
+    let pin = key_b.to_ascii_uppercase();
     let cli = tokio::task::spawn_blocking(move || {
         std::process::Command::new(env!("CARGO_BIN_EXE_privcord-server"))
             .args(["inspect-node", &base, "--key", &pin])

@@ -282,7 +282,28 @@ class MyServerTest {
             val defaults = NetworkConfig()
             assertEquals(defaults.signaling, MyServer.overlay(defaults, listOf(saved to info)).signaling)
 
+            val link = "https://r.example.com/#privcord-node=${keyA.uppercase()}"
+            val (provisioned, provisionedInfo) = MyServer.discover(link, "tok", signedNode)
+            assertEquals(saved, provisioned)
+            assertEquals(ServerIdentity.State.VERIFIED, provisionedInfo.identity?.state)
+            assertTrue(log.all { '#' !in it.first })
+
+            val count = log.size
+            assertEquals(
+                MyServerException.Kind.IDENTITY_CHANGED,
+                (runCatching { MyServer.discover(link, "tok", signedNode, pinned = keyB) }.exceptionOrNull() as? MyServerException)?.kind,
+            )
+            assertEquals(
+                MyServerException.Kind.INVALID,
+                (runCatching { MyServer.discover(link.replace("https:", "http:"), "tok", signedNode) }.exceptionOrNull() as? MyServerException)?.kind,
+            )
+            assertEquals(count, log.size)
+
             val older = identified(keyA)
+            assertEquals(
+                MyServerException.Kind.IDENTITY_CHANGED,
+                (runCatching { MyServer.discover(link, "tok", older.fetch) }.exceptionOrNull() as? MyServerException)?.kind,
+            )
             val after = MyServer.refresh(saved, null, older.fetch)
             assertEquals(ServerIdentity.State.CHANGED, after.identity?.state)
             assertTrue(older.log.all { it.second.isEmpty() })

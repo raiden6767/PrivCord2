@@ -252,6 +252,37 @@ describe('signed node capabilities', () => {
     },
   };
 
+  it('provisions a trusted bootstrap pin before the first request and keeps it out of request URLs', async () => {
+    setIdentityChecker(capabilityChecker);
+    const link = `https://r.example.com/#privcord-node=${KEY_A.toUpperCase()}`;
+    try {
+      const n = node({ relay: true, turn: false });
+      const fetch: FetchLike = (url, init) => {
+        expect(new URL(url).hash).toBe('');
+        return n.fetch(url, init);
+      };
+      const { saved, info } = await discover(link, 'tok', fetch);
+      expect(saved).toMatchObject({ base: 'https://r.example.com', key: KEY_A, capabilitiesRequired: true });
+      expect(info.identity?.state).toBe('verified');
+
+      const older = identified({ key: KEY_A, token: 'tok' });
+      await expect(discover(link, 'tok', older.fetch)).rejects.toMatchObject({ kind: 'identity-changed' });
+      expect(older.log.every(({ auth }) => !auth)).toBe(true);
+
+      const other = identified({ key: KEY_B, token: 'tok' });
+      await expect(discover(link, 'tok', other.fetch)).rejects.toMatchObject({ kind: 'identity-changed' });
+      expect(other.log.every(({ auth }) => !auth)).toBe(true);
+
+      const priorRequestCount = n.paths.length;
+      await expect(discover(link, 'tok', n.fetch, Date.now(), KEY_B)).rejects.toMatchObject({ kind: 'identity-changed' });
+      await expect(discover(link.replace('https:', 'http:'), 'tok', n.fetch)).rejects.toMatchObject({ kind: 'invalid' });
+      await expect(discover(link + '?token=invalid', 'tok', n.fetch)).rejects.toMatchObject({ kind: 'invalid' });
+      expect(n.paths).toHaveLength(priorRequestCount);
+    } finally {
+      setIdentityChecker(null);
+    }
+  });
+
   it('uses signed roles, keeping the other configured relays when no native relay is advertised', async () => {
     setIdentityChecker(capabilityChecker);
     try {
