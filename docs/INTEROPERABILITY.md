@@ -1,0 +1,50 @@
+# Messaging interoperability
+
+## Phase 0 audit
+
+Source baseline is PrivCord commit `213cfa1c1359e34c81ae9e33d65fbb156f8dfb1f`. PrivCord2 carries the same source tree and its project skills.
+
+| Area | Existing implementation and constraints |
+| --- | --- |
+| Clients | Kotlin and Compose on Android via UniFFI. React and TypeScript in the Tauri desktop shell. The Rust engine owns current messaging state. TypeScript protocol vectors also exercise compatibility. |
+| Native messaging | `privcord-engine` manages pairing, links, outboxes and per-recipient acknowledgments. `privcord-domain` defines identifiers, wire structures, size limits and BLE framing. JSON control frames and binary file frames serve separate paths. |
+| Discovery and offline operation | PrivCord uses pairing cards, discovery on local networks, sealed signaling, and native BLE. WebRTC handles internet data links. Optional sealed relay delivery and per-peer outboxes support intermittent reachability. Open channels have a separate mesh path. See [BLE transport](BLE_TRANSPORT.md) and [channels](CHANNELS_AND_MESH.md). |
+| Trust | Contacts pin the native identity. Secure channels handle peer authentication and key exchange. Native recovery and external identities need distinct storage and key lifecycles. Existing Nostr signaling carries native sealed data and does not make a BitChat Nostr conversation compatible. See [cryptography baseline](CRYPTO_BASELINE.md). |
+| Media | The engine transfers files on supported direct links. Android records voice notes with the OS audio recorder and sends them using file transfer. Desktop uses browser media APIs and the existing composer file flow. Media and file support must be negotiated separately from text. |
+| Storage | The Rust storage crate uses SQLCipher. The hosts supply platform key storage and file access. Android also retains legacy data import paths. External records should use protocol-scoped keys and a separate schema boundary so existing history can be opened unchanged. |
+| Background and permissions | Android declares modern BLE scan, advertise and connect permissions, legacy Bluetooth/location permissions, foreground service types, notifications and microphone access. BLE use depends on permission, hardware support and the OS background state. Desktop web tests exercise the renderer. Native desktop BLE and platform credential paths require host validation. There is no PrivCord iOS host in this tree. |
+| Existing evidence | Rust workspace tests cover engine, protocols and hosts. Native vectors exercise codecs. JavaScript unit tests cover the protocol and desktop renderer. CI defines Android unit tests, emulator startup and release builds. Existing [limitations](KNOWN_LIMITATIONS.md) and the [audit map](../AUDIT.md) record known constraints. This review maps security boundaries and leaves existing findings in their source documents. |
+| Licensing and dependencies | Preserve distribution terms in [LICENSE](../LICENSE), third-party attribution and dependency policy in `deny.toml`. Review each upstream file and bundled dependency before importing code. Phase 1 adds no dependency. |
+
+## Official BitChat implementations reviewed
+
+| Platform | Source inspected | Licensing |
+| --- | --- | --- |
+| Apple | [v2.2.3, 465d963](https://github.com/permissionlesstech/bitchat/tree/465d963812bfa5b2ca6048054c06b1453ec6e45c) | Repository root Unlicense |
+| Android | [main, 7c4c015](https://github.com/permissionlesstech/bitchat-android/tree/7c4c015e09e15ee5d2ff1e9e1256249f0361bd5b) and [v2.2.0 tag](https://github.com/permissionlesstech/bitchat-android/tree/v2.2.0) | Repository root MIT |
+
+- Android `AppConstants` defines the mesh GATT service `F47B5E2D-4A9E-4C5A-9B3F-8E1D2C3A4B5C` and characteristic `A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D`. A BitChat discovery path needs its own service and lifecycle.
+- Both `BinaryProtocol` implementations recognize 14-byte v1 and 16-byte v2 headers with big-endian lengths, an eight-byte sender ID, and optional fields. Transport decoding must account for padding, recipient and route fields, compression, signatures and fragments. Match behavior to versioned upstream fixtures.
+- Message type `0x02` represents public text. Apple's public message handler checks freshness and validates an Ed25519 signature bound to the peer before presenting text. Signed public chat is visible to nearby listeners. Discovery and signed announcements are dependencies of bidirectional public chat.
+- Android's `NoiseSession` uses `Noise_XX_25519_ChaChaPoly_SHA256`. Its Nostr protocol implements kind 1059 gift wrapping. Treat those as separate session and identity integrations, each with compatibility fixtures and an independent rollout decision.
+
+## Implementation sequence
+
+1. Define protocol-scoped addresses, a normalized envelope and the adapter boundary. Compute conversation capabilities from runtime and peer support. Require explicit opt-in and a route that satisfies the requested protection. Leave the native engine's send and storage paths in place while external support develops.
+2. Bring up the BitChat service on Android with an isolated identity. Use released upstream builds to verify announcements, signatures, public text and framing on two Android phones and then against iOS. Scope initial capabilities to verified behavior and enforce bounded parsing before allocating data.
+3. Validate authenticated private sessions through established Noise implementations and official client fixtures. Extend to routing, deduplication and relay recovery only after the direct two-device exchange works.
+4. Verify internet compatibility independently. Use the PRD's release gates for battery, offline reliability, abuse controls, accessibility and platform coverage. Keep automatic bridging out of the initial release.
+
+## Validation
+
+Cloud baseline from Node 24.22.3 includes 171 protocol tests and 316 desktop tests passed, with 11 skipped across both suites. The desktop type check and renderer build passed. Vite served the entry document and loads the renderer modules on port 1420. This measurement covers the Linux cloud renderer and unit test workload.
+
+For the hardware matrix, record official app versions, phone models, OS versions, permission state and test direction. Test Android-to-Android and Android-to-iOS with Internet disabled and Bluetooth enabled, then repeat after disconnect, re-enable and background transitions. Verify discovery and signed public text in both directions. Record unsupported capabilities separately. Collect latency and battery observations from the same scenarios before setting a production baseline. This cloud machine has no attached mobile devices.
+
+Android v2.2.0 and the reviewed main commit differ in packet validation, payload limits, compression, Noise sessions and Nostr relay behavior. Record fixture provenance by release and run the public-message exchange against both supported client platforms before advertising compatibility.
+
+## Phase 1 foundation
+
+`privcord_domain::interoperability` defines protocol-scoped identities and a normalized message envelope. The envelope represents unavailable delivery, security, transport and timestamps explicitly. `privcord_engine::interoperability::ProtocolManager` owns external adapter lifecycle and routes an operation to the selected protocol. Registration starts disabled. Sending plaintext to a public room requires the caller to select public protection. Sending to a peer requires end-to-end encryption and current private-text support. Accepted sends carry no implicit receipt.
+
+The adapter tests register test implementations to exercise the engine boundary. Production startup still uses the existing native engine. Concrete adapters, platform key persistence, adapter UI, packet fixtures and hardware exchange remain implementation work.
