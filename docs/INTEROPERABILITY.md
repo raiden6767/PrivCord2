@@ -21,7 +21,7 @@ Source baseline is PrivCord commit `213cfa1c1359e34c81ae9e33d65fbb156f8dfb1f`. P
 | Platform | Source inspected | Licensing |
 | --- | --- | --- |
 | Apple | [v2.2.3, 465d963](https://github.com/permissionlesstech/bitchat/tree/465d963812bfa5b2ca6048054c06b1453ec6e45c) | Repository root Unlicense |
-| Android | [main, 7c4c015](https://github.com/permissionlesstech/bitchat-android/tree/7c4c015e09e15ee5d2ff1e9e1256249f0361bd5b) and [v2.2.0 tag](https://github.com/permissionlesstech/bitchat-android/tree/v2.2.0) | Repository root MIT |
+| Android | [v2.2.0, 20501fd](https://github.com/permissionlesstech/bitchat-android/tree/20501fdfe0d56c7705c377d4a263b01d8f38eeeb) | GPLv3 at the release commit |
 
 - Android `AppConstants` defines the mesh GATT service `F47B5E2D-4A9E-4C5A-9B3F-8E1D2C3A4B5C` and characteristic `A1B2C3D4-E5F6-4A5B-8C9D-0E1F2A3B4C5D`. A BitChat discovery path needs its own service and lifecycle.
 - Both `BinaryProtocol` implementations recognize 14-byte v1 and 16-byte v2 headers with big-endian lengths, an eight-byte sender ID, and optional fields. Transport decoding must account for padding, recipient and route fields, compression, signatures and fragments. Match behavior to versioned upstream fixtures.
@@ -48,3 +48,11 @@ Android v2.2.0 and the reviewed main commit differ in packet validation, payload
 `privcord_domain::interoperability` defines protocol-scoped identities and a normalized message envelope. The envelope represents unavailable delivery, security, transport and timestamps explicitly. `privcord_engine::interoperability::ProtocolManager` owns external adapter lifecycle and routes an operation to the selected protocol. Registration starts disabled. Sending plaintext to a public room requires the caller to select public protection. Sending to a peer requires end-to-end encryption and current private-text support. Accepted sends carry no implicit receipt.
 
 The adapter tests register test implementations to exercise the engine boundary. Production startup still uses the existing native engine. Concrete adapters, platform key persistence, adapter UI, packet fixtures and hardware exchange remain implementation work.
+
+## Signed BitChat public wire profile
+
+The Rust implementation reads signed, uncompressed BitChat v1 and v2 public announcement and text packets. It independently implements the wire behavior documented by Android v2.2.0 and uses the existing `ring` library for Ed25519. It emits v1 public packets with a caller-supplied external signing key. Outgoing text is capped at 99 UTF-8 bytes for this profile. The tests use synthetic signed packets and check the v2 layout against the format described by the release. No upstream source or app assets are bundled.
+
+An announcement binds the wire peer ID and advertised signing key to the message signature. A verified announcement authenticates the packet and leaves personal identity verification to the user. Text must verify against the selected peer's signing key. The codec checks packet length, padding, UTF-8, and a ten-minute timestamp window. Recipient-specific, fragmented, compressed, and routed packets are outside this profile.
+
+The codec runs without a Bluetooth radio. GATT transport, replay suppression across packets, permanent external identity storage, session registration, and an exchange with unmodified BitChat on physical devices remain release gates.
