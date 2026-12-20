@@ -8,7 +8,10 @@ import org.json.JSONObject
  * from the server itself (GET /.well-known/privcord-server, GET /turn; see crates/privcord-server/src/net.rs). They are laid
  * over the saved network settings when the engine reads them and never written into them.
  */
-data class SavedServer(val base: String, val token: String, val name: String, val key: String = "") {
+data class SavedServer(
+    val base: String, val token: String, val name: String, val key: String = "",
+    val capabilitiesRequired: Boolean = false,
+) {
     fun relayUrl(): String {
         val ws = MyServer.wsBase(base)
         return if (token.isEmpty()) ws else "$ws/?token=" + java.net.URLEncoder.encode(token, "UTF-8")
@@ -31,17 +34,22 @@ data class ServerInfo(
     val checkedAt: Long,
     val error: String? = null,
     val identity: ServerIdentity? = null,
+    val capabilitiesVerified: Boolean = false,
+    val relay: Boolean = true,
 )
 
 /** What checks a server's identity: the Rust crypto in the app (`serverVerifyProof`), a fake in tests. */
 interface IdentityChecker {
     fun verify(key: String, nonce: String, sig: String): Boolean
+    fun verifyCapabilities(key: String, nonce: String, proof: String): Boolean = false
     fun fingerprint(key: String): String
 }
 
 /** The Rust implementation (a separate object, so the native library is loaded only when this is used). */
 object RustIdentityChecker : IdentityChecker {
     override fun verify(key: String, nonce: String, sig: String) = uniffi.privcord_ffi.serverVerifyProof(key, nonce, sig)
+    override fun verifyCapabilities(key: String, nonce: String, proof: String) =
+        uniffi.privcord_ffi.serverVerifyCapabilities(key, nonce, proof)
     override fun fingerprint(key: String) = uniffi.privcord_ffi.serverFingerprint(key)
 }
 
@@ -109,6 +117,24 @@ object MyServer {
         return ServerIdentity(if (pinned.isNotEmpty()) ServerIdentity.State.VERIFIED else ServerIdentity.State.NEW, key, fingerprint)
     }
 
+    private fun checkCapabilities(
+        fetch: Fetch, base: String, identity: ServerIdentity, version: Any?, required: Boolean,
+    ): JSONObject? {
+        if (version == null && !required) return null
+        val check = checker
+        fun reject() = changed("The server could not verify its advertised network capabilities.")
+        if ((version != null && version != 1) || identity.key.isEmpty() || check == null) throw reject()
+        val nonce = randomNonce()
+        val proof = try {
+            get(fetch, "$base/identity/capabilities?nonce=$nonce", "")
+        } catch (e: MyServerException) {
+            if (e.kind == MyServerException.Kind.UNREACHABLE) throw e
+            throw reject()
+        }
+        if (!check.verifyCapabilities(identity.key, nonce, proof.toString())) throw reject()
+        return proof.optJSONObject("capabilities") ?: throw reject()
+    }
+
     fun candidates(input: String): List<String> {
         val text = input.trim()
         if (text.isEmpty() || text.length > 300 || text.any { it.isWhitespace() }) return emptyList()
@@ -165,7 +191,10 @@ object MyServer {
     private fun strings(a: JSONArray?): List<String> =
         if (a == null) emptyList() else (0 until a.length()).mapNotNull { (a.opt(it) as? String)?.takeIf { s -> s.isNotEmpty() && s.length < 300 } }
 
-    fun discover(input: String, token: String, fetch: Fetch, now: Long = System.currentTimeMillis(), pinned: String = ""): Pair<SavedServer, ServerInfo> {
+    fun discover(
+        input: String, token: String, fetch: Fetch, now: Long = System.currentTimeMillis(),
+        pinned: String = "", capabilitiesRequired: Boolean = false,
+    ): Pair<SavedServer, ServerInfo> {
         // The app does not allow unencrypted traffic at all (usesCleartextTraffic is off), so only https is tried.
         val all = candidates(input)
         val tries = all.filter { it.startsWith("https://") }
@@ -182,12 +211,15 @@ object MyServer {
                     throw MyServerException("That address answers, but it is not a PrivCord server.", MyServerException.Kind.NOT_PRIVCORD)
                 }
                 val identity = checkIdentity(fetch, base, pinned)
-                if (about.optBoolean("requires_token", false) && token.isEmpty()) {
+                val roles = checkCapabilities(fetch, base, identity, about.opt("capability_proof_version"), capabilitiesRequired)
+                val requiresToken = roles?.getBoolean("requires_token") ?: about.optBoolean("requires_token", false)
+                if (requiresToken && token.isEmpty()) {
                     throw MyServerException("This server needs an access token. Ask the person who runs it.", MyServerException.Kind.NEEDS_TOKEN)
                 }
                 val turnAbout = about.optJSONObject("turn")
-                val turn = turnAbout?.let {
-                    val path = it.optString("credentials", "/turn").let { p -> if (p.startsWith("/")) p else "/turn" }
+                val turn = if (roles?.getBoolean("turn") ?: (turnAbout != null)) {
+                    val path = if (roles != null) "/turn" else turnAbout?.optString("credentials", "/turn")
+                        ?.takeIf { it.startsWith("/") } ?: "/turn"
                     val t = get(fetch, "$base$path", token)
                     val urls = strings(t.optJSONArray("urls"))
                     val user = t.optString("username")
@@ -197,9 +229,12 @@ object MyServer {
                     }
                     val ttl = t.optLong("ttl", 3600L).takeIf { s -> s > 0 } ?: 3600L
                     ServerTurn(urls, user, cred, now + ttl * 1000)
-                }
-                val saved = SavedServer(base, token, base.replaceFirst(Regex("^https?://"), ""), identity.key.ifEmpty { pinned })
-                return saved to ServerInfo(turn?.let { stunFromTurn(it.urls) } ?: emptyList(), turn, now, null, identity)
+                } else null
+                val saved = SavedServer(base, token, base.replaceFirst(Regex("^https?://"), ""), identity.key.ifEmpty { pinned }, roles != null)
+                return saved to ServerInfo(
+                    turn?.let { stunFromTurn(it.urls) } ?: emptyList(), turn, now, null, identity,
+                    capabilitiesVerified = roles != null, relay = roles?.getBoolean("relay") ?: true,
+                )
             } catch (e: MyServerException) {
                 last = e
                 // A wrong or missing token, or a server that is not the one that was added, is the answer.
@@ -212,7 +247,7 @@ object MyServer {
     /** Asks again; on a failure the old answer stays usable and carries the reason. */
     fun refresh(saved: SavedServer, previous: ServerInfo?, fetch: Fetch, now: Long = System.currentTimeMillis()): ServerInfo =
         try {
-            discover(saved.base, saved.token, fetch, now, saved.key).second
+            discover(saved.base, saved.token, fetch, now, saved.key, saved.capabilitiesRequired || previous?.capabilitiesVerified == true).second
         } catch (e: MyServerException) {
             if (e.kind == MyServerException.Kind.IDENTITY_CHANGED) {
                 // A different server at this address: nothing of it is used (no relay, no login) until the person looks at it.
@@ -237,14 +272,14 @@ object MyServer {
         for ((saved, info) in servers) {
             // A server that is not the one that was added gets nothing: no relay address (it would carry the token), no login.
             val identity = info?.identity
-            if (identity?.state == ServerIdentity.State.CHANGED) continue
+            if (identity?.state == ServerIdentity.State.CHANGED || (saved.capabilitiesRequired && info?.capabilitiesVerified != true)) continue
             if (saved.key.isNotEmpty() &&
                 (info == null || identity == null || identity.key != saved.key ||
                     (identity.state != ServerIdentity.State.VERIFIED && identity.state != ServerIdentity.State.NEW) ||
                     now - info.checkedAt >= RECHECK_MS)
             ) continue
             val relay = SignalingConfig.Relay(saved.relayUrl())
-            if (relay !in signaling) signaling.add(relay)
+            if (info?.relay != false && relay !in signaling) signaling.add(relay)
             if (info == null) continue
             info.stun.forEach { if (it !in stun) stun.add(0, it) }
             val t = info.turn
@@ -254,7 +289,10 @@ object MyServer {
     }
 
     fun toJson(servers: List<SavedServer>): JSONArray =
-        JSONArray(servers.map { JSONObject().put("base", it.base).put("token", it.token).put("name", it.name).put("key", it.key) })
+        JSONArray(servers.map {
+            JSONObject().put("base", it.base).put("token", it.token).put("name", it.name)
+                .put("key", it.key).put("capabilitiesRequired", it.capabilitiesRequired)
+        })
 
     fun fromJson(a: JSONArray?): List<SavedServer> {
         if (a == null) return emptyList()
@@ -265,7 +303,9 @@ object MyServer {
             if (out.any { it.base == base }) continue
             val name = o.optString("name").trim().take(80).ifEmpty { base.replaceFirst(Regex("^https?://"), "") }
             val key = o.optString("key").takeIf { keyRegex.matches(it) }?.lowercase().orEmpty()
-            out.add(SavedServer(base, o.optString("token").take(512), name, key))
+            val required = o.optBoolean("capabilitiesRequired", false)
+            if (required && key.isEmpty()) continue
+            out.add(SavedServer(base, o.optString("token").take(512), name, key, required))
             if (out.size >= MAX_SERVERS) break
         }
         return out

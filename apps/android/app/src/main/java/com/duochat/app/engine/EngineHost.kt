@@ -199,11 +199,21 @@ object EngineHost {
                     val before = com.duochat.app.data.MyServerState.get(server.base)
                     if (!com.duochat.app.data.MyServer.needsRefresh(before)) continue
                     val after = com.duochat.app.data.MyServer.refresh(server, before, com.duochat.app.data.MyServer::httpGet)
+                    val latest = settings.settings.value
+                    if (latest.network.torMode || server !in latest.servers) continue
                     com.duochat.app.data.MyServerState.set(server.base, after)
                     // A server added before it had an identity (or by an older app) is pinned the first time it proves one.
                     val id = after.identity
-                    if (id != null && id.state == com.duochat.app.data.ServerIdentity.State.NEW && server.key.isEmpty()) {
-                        settings.update { copy(servers = this.servers.map { if (it.base == server.base && it.key.isEmpty()) it.copy(key = id.key) else it }) }
+                    if (after.error == null && id != null && id.key.isNotEmpty() &&
+                        (server.key.isEmpty() || (after.capabilitiesVerified && !server.capabilitiesRequired))
+                    ) {
+                        settings.update {
+                            copy(servers = this.servers.map {
+                                if (it == server) {
+                                    it.copy(key = id.key, capabilitiesRequired = it.capabilitiesRequired || after.capabilitiesVerified)
+                                } else it
+                            })
+                        }
                     }
                     changed = true
                 }
