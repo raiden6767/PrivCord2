@@ -48,6 +48,8 @@ The desktop and Android app settings enable store-and-forward by default and pas
 
 ## Combined validation
 
+The first combined Rust run exposed an attachment regression in direct LAN sync. The receiving device applied the snapshot, then replaced its download queue with the copy from before that snapshot. The integration fix removes the completed snapshot from the current queue and retains the new attachment downloads. The exact regression test `two_devices_of_one_account_sync_directly_without_any_relay` passed locally after the fix.
+
 The local environment is Linux x86-64 with Node 24.22.3, npm 11.19.1 and Rust 1.100.1. The integration build regenerated Kotlin UniFFI bindings from the combined Rust API. Comparing the generated and committed files succeeded. The merged engine suite passed all 35 cases, including outbox admission, group atomicity, queued delivery recovery, authenticated receipts and restart. The final JavaScript rerun with two workers passed 172 protocol tests with seven skips and 330 desktop tests. The desktop renderer built successfully. Nine focused Rust checks passed for transport policy, native relay liveness and encrypted settings. Workspace Clippy passed with warnings denied after correcting a lint in the imported code. The production npm dependency audit reported zero vulnerabilities. Combined CI results are available on the [integration pull request](https://github.com/raiden6767/PrivCord2/pull/20).
 
 ```sh
