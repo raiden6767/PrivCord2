@@ -490,8 +490,8 @@ async fn about(State(app): State<Arc<App>>) -> Json<Value> {
         "turn": app.turn.as_ref().map(|(_, urls)| json!({ "urls": urls, "credentials": "/turn", "ttl_secs": c.turn.ttl_secs })),
         "note": "This server is run by its administrator, who is responsible for it. It carries sealed messages and cannot read them.",
     });
-    if let Some(id) = &c.server.private_network_id {
-        body["private_network_id"] = json!(id);
+    if let (Some(id), Some(fields)) = (&c.server.private_network_id, body.as_object_mut()) {
+        fields.insert("private_network_id".into(), json!(id));
     }
     Json(body)
 }
