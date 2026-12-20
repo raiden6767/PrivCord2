@@ -209,11 +209,12 @@ impl App {
 
     /// Whether clients must present a token.
     pub fn requires_token(&self) -> bool {
-        !self
-            .tokens
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+        self.cfg.server.private_network_id.is_some()
+            || !self
+                .tokens
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
     }
 
     /// Whether a connection that was let in is still welcome: its token is still accepted (a token deleted in the panel
@@ -224,20 +225,32 @@ impl App {
     }
 
     fn allowed(&self, headers: &HeaderMap, query: &HashMap<String, String>) -> bool {
-        let tokens = self
-            .tokens
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if tokens.is_empty() {
-            return true;
-        }
         let bearer = headers
             .get("authorization")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "));
-        let presented = bearer
-            .or_else(|| query.get("token").map(String::as_str))
-            .unwrap_or("");
+        let tokens = self
+            .tokens
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let presented = if let Some(id) = &self.cfg.server.private_network_id {
+            let mut network = headers.get_all("x-privcord-network").iter();
+            if network.next().and_then(|value| value.to_str().ok()) != Some(id.as_str())
+                || network.next().is_some()
+                || headers.get_all("authorization").iter().count() != 1
+                || query.contains_key("token")
+            {
+                return false;
+            }
+            let Some(bearer) = bearer else { return false };
+            bearer
+        } else if tokens.is_empty() {
+            return true;
+        } else {
+            bearer
+                .or_else(|| query.get("token").map(String::as_str))
+                .unwrap_or("")
+        };
         let hash: [u8; 32] = Sha256::digest(presented.as_bytes()).into();
         // Compared as hashes, over every accepted token, without stopping early.
         tokens.iter().fold(false, |ok, t| ok | ct_eq(t, &hash))
@@ -373,17 +386,20 @@ pub fn router(app: Arc<App>) -> Router {
         .route(
             "/identity/capabilities",
             get(identity_capabilities).options(preflight),
-        )
-        .route("/trust", get(trust_page).options(preflight))
-        .route("/tunnel", get(tunnel_socket))
-        .route("/join", get(join_page).post(join_post))
-        .route("/join.js", get(join_script))
-        .route("/join/info", get(join_info))
-        .route("/join/challenge", get(join_challenge))
-        .layer(axum::middleware::map_response(cors));
+        );
+    let open = if app.cfg.server.private_network_id.is_none() {
+        open.route("/trust", get(trust_page).options(preflight))
+            .route("/tunnel", get(tunnel_socket))
+            .route("/join", get(join_page).post(join_post))
+            .route("/join.js", get(join_script))
+            .route("/join/info", get(join_info))
+            .route("/join/challenge", get(join_challenge))
+    } else {
+        open
+    };
     Router::new()
         .route("/healthz", get(healthz))
-        .merge(open)
+        .merge(open.layer(axum::middleware::map_response(cors)))
         .route("/metrics", get(metrics))
         // NIP-86: management calls are POSTs to the relay's own address; a GET there is still the relay's socket.
         .route(
@@ -398,7 +414,8 @@ pub fn router(app: Arc<App>) -> Router {
 
 async fn healthz(State(app): State<Arc<App>>, headers: HeaderMap) -> Json<Value> {
     // Asked through a proxy: a minimal answer, and no counters.
-    if headers.contains_key(app.cfg.server.real_ip_header.as_str())
+    if app.cfg.server.private_network_id.is_some()
+        || headers.contains_key(app.cfg.server.real_ip_header.as_str())
         || headers.contains_key("x-forwarded-for")
     {
         return Json(json!({ "ok": true }));
@@ -458,7 +475,7 @@ async fn about(State(app): State<Arc<App>>) -> Json<Value> {
     if app.turn.is_some() {
         roles.push("turn");
     }
-    Json(json!({
+    let mut body = json!({
         "name": "privcord-server",
         "version": env!("CARGO_PKG_VERSION"),
         "roles": roles,
@@ -472,7 +489,11 @@ async fn about(State(app): State<Arc<App>>) -> Json<Value> {
         })),
         "turn": app.turn.as_ref().map(|(_, urls)| json!({ "urls": urls, "credentials": "/turn", "ttl_secs": c.turn.ttl_secs })),
         "note": "This server is run by its administrator, who is responsible for it. It carries sealed messages and cannot read them.",
-    }))
+    });
+    if let Some(id) = &c.server.private_network_id {
+        body["private_network_id"] = json!(id);
+    }
+    Json(body)
 }
 
 const JOIN_HTML: &str = include_str!("join/index.html");

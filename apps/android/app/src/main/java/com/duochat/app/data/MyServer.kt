@@ -226,6 +226,9 @@ object MyServer {
                 if (about.optString("name") != "privcord-server") {
                     throw MyServerException("That address answers, but it is not a PrivCord server.", MyServerException.Kind.NOT_PRIVCORD)
                 }
+                if (about.has("private_network_id")) {
+                    throw changed("This relay requires a Private Network profile.")
+                }
                 val identity = checkIdentity(fetch, base, expectedKey)
                 val roles = checkCapabilities(fetch, base, identity, about.opt("capability_proof_version"), capabilitiesRequired || bootstrap != null)
                 val requiresToken = roles?.getBoolean("requires_token") ?: about.optBoolean("requires_token", false)

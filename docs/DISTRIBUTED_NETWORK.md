@@ -72,6 +72,14 @@ Pins authenticate the node holding the signing key. TLS still protects the HTTPS
 
 Relay egress scales with the bytes served and the number of copies sent. Mailbox storage scales with accepted bytes per day and retention, up to configured quotas, plus storage and backup overhead. For example, 1 Mbit/s of continuous billed egress transfers about 324 GB over 30 days before provider rounding. Hosting, domain registration, backups, monitoring, electricity and administration vary by deployment. TLS certificates and the optional Android push distributor can be self-hosted or sourced separately. Existing single-host throughput benchmarks can inform machine sizing. Actual bills and cross-provider measurements remain outstanding.
 
+## Private relay admission
+
+Set `server.private_network_id` to a stable, lowercase network identifier and provision a different high-entropy membership token for each member. Keep tokens secure and independent across networks. Start each private relay with a new data directory and make backups from that scope. The server records the scope in the directory under the startup lock. It refuses to open the directory as a public relay or under a different network ID, including after a restore.
+
+The private relay accepts the native WebSocket at a configured origin. Members present one `X-PrivCord-Network` header and one `Authorization: Bearer` header. The ID identifies the scope. The token authorizes the member. The plaintext listener must bind to loopback. Use the server's HTTPS listener or a trusted TLS-terminating proxy for remote members. Remove a member's token from the config and restart the relay to revoke it. The service requires static membership, disables incompatible roles by rejecting their configuration, and leaves only its lookup and proof endpoints available for unauthenticated discovery. Node identification and membership admission are separate checks.
+
+This server configuration is the operator-side admission boundary. Standard app discovery rejects a relay marked with a private network ID before sending a token and removes a previously learned route if the relay changes to private. The app Private Network profile, pinned provisioning for private relay membership, and cross-network client routing checks remain under development.
+
 ## Self-hosted relay shutdown and restart
 
 Unix service managers can stop `privcord-server serve` with SIGTERM. The server follows the same shutdown path as Ctrl+C and closes its relay storage before the process exits.

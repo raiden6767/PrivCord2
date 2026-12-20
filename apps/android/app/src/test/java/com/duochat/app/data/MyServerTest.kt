@@ -62,6 +62,22 @@ class MyServerTest {
     }
 
     @Test
+    fun `a scoped private relay is refused before asking for credentials`() {
+        val base = "https://private.example.org"
+        val credentials = mutableListOf<String>()
+        val fetch: Fetch = { _, token ->
+            credentials.add(token)
+            200 to """{"name":"privcord-server","private_network_id":"orchard","requires_token":true}"""
+        }
+        val saved = SavedServer(base, "fixture-only", "Former relay")
+        val info = MyServer.refresh(saved, null, fetch)
+        assertEquals(ServerIdentity.State.CHANGED, info.identity?.state)
+        assertEquals(listOf(""), credentials)
+        val defaults = NetworkConfig()
+        assertEquals(defaults.signaling, MyServer.overlay(defaults, listOf(saved to info)).signaling)
+    }
+
+    @Test
     fun `says so for a missing or wrong token and an unreachable address`() {
         fun kind(token: String, fetch: Fetch): MyServerException.Kind = try {
             MyServer.discover("r.example.com", token, fetch)
