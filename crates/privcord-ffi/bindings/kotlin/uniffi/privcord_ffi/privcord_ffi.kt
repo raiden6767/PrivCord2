@@ -59,7 +59,7 @@ open class RustBuffer : Structure() {
     companion object {
         internal fun alloc(size: ULong = 0UL) = uniffiRustCall() { status ->
             // Note: need to convert the size to a `Long` value to make this work with JVM.
-            UniffiLib.INSTANCE.ffi_privcord_ffi_rustbuffer_alloc(size.toLong(), status)
+            UniffiLib.ffi_privcord_ffi_rustbuffer_alloc(size.toLong(), status)
         }.also {
             if(it.data == null) {
                throw RuntimeException("RustBuffer.alloc() returned null data pointer (size=${size})")
@@ -75,49 +75,15 @@ open class RustBuffer : Structure() {
         }
 
         internal fun free(buf: RustBuffer.ByValue) = uniffiRustCall() { status ->
-            UniffiLib.INSTANCE.ffi_privcord_ffi_rustbuffer_free(buf, status)
+            UniffiLib.ffi_privcord_ffi_rustbuffer_free(buf, status)
         }
     }
 
     @Suppress("TooGenericExceptionThrown")
     fun asByteBuffer() =
-        this.data?.getByteBuffer(0, this.len.toLong())?.also {
+        this.data?.getByteBuffer(0, this.len)?.also {
             it.order(ByteOrder.BIG_ENDIAN)
         }
-}
-
-/**
- * The equivalent of the `*mut RustBuffer` type.
- * Required for callbacks taking in an out pointer.
- *
- * Size is the sum of all values in the struct.
- *
- * @suppress
- */
-class RustBufferByReference : ByReference(16) {
-    /**
-     * Set the pointed-to `RustBuffer` to the given value.
-     */
-    fun setValue(value: RustBuffer.ByValue) {
-        // NOTE: The offsets are as they are in the C-like struct.
-        val pointer = getPointer()
-        pointer.setLong(0, value.capacity)
-        pointer.setLong(8, value.len)
-        pointer.setPointer(16, value.data)
-    }
-
-    /**
-     * Get a `RustBuffer.ByValue` from this reference.
-     */
-    fun getValue(): RustBuffer.ByValue {
-        val pointer = getPointer()
-        val value = RustBuffer.ByValue()
-        value.writeField("capacity", pointer.getLong(0))
-        value.writeField("len", pointer.getLong(8))
-        value.writeField("data", pointer.getLong(16))
-
-        return value
-    }
 }
 
 // This is a helper for safely passing byte references into the rust code.
@@ -132,6 +98,53 @@ internal open class ForeignBytes : Structure() {
     @JvmField var data: Pointer? = null
 
     class ByValue : ForeignBytes(), Structure.ByValue
+}
+
+// Converter for `&[u8]` / `[ByRef] bytes` AND `&mut [u8]` / `[ByMutRef] bytes`
+// arguments.
+//
+// Both take the identical zero-copy path: a direct `ByteBuffer`'s native
+// address is handed to Rust as a borrow for the duration of the (synchronous)
+// call. For `&mut [u8]` arguments Rust may WRITE through this pointer, and the
+// writes land directly in the caller's `ByteBuffer` — there is no read-only
+// direct-buffer distinction at the JNA layer, so callers that pass a buffer
+// they expect to stay unmodified must not use a `&mut [u8]` function.
+//
+// Only `lower` is valid — zero-copy byte buffers only flow foreign -> Rust,
+// and only in argument position. `lift`, `read`, `write`, and
+// `allocationSize` have no sound implementation here and all panic at
+// runtime. The `FfiConverter` interface is implemented so that the
+// compiler enforces the full method set (rather than relying on eyeball).
+//
+// The provided `ByteBuffer` MUST be direct — only direct buffers have a
+// stable native address that JNA can expose via `getDirectBufferPointer`.
+// Rust borrows [position, limit); position and limit are not changed.
+// The returned `ForeignBytes.ByValue` is only valid for the duration of
+// the FFI call; the Rust side treats it as a borrow.
+internal object FfiConverterByRefBytes : FfiConverter<java.nio.ByteBuffer, ForeignBytes.ByValue> {
+    override fun lower(value: java.nio.ByteBuffer): ForeignBytes.ByValue {
+        require(value.isDirect) { "UniFFI zero-copy &[u8] requires a direct ByteBuffer. Use ByteBuffer.allocateDirect()." }
+        val remaining = value.remaining()
+        val fb = ForeignBytes.ByValue()
+        fb.len = remaining
+        // Zero-length direct buffers: skip getDirectBufferPointer (platform-variable behavior)
+        // and pass null. The Rust side treats (null, 0) as &[].
+        // getDirectBufferPointer ignores position(), so offset the pointer by it.
+        fb.data = if (remaining == 0) null else com.sun.jna.Native.getDirectBufferPointer(value)?.share(value.position().toLong())
+        return fb
+    }
+
+    override fun lift(value: ForeignBytes.ByValue): java.nio.ByteBuffer =
+        error("ByRef bytes cannot be lifted: zero-copy &[u8] only flows foreign->Rust")
+
+    override fun read(buf: java.nio.ByteBuffer): java.nio.ByteBuffer =
+        error("ByRef bytes cannot be read from a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
+
+    override fun write(value: java.nio.ByteBuffer, buf: java.nio.ByteBuffer): Unit =
+        error("ByRef bytes cannot be written to a buffer: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
+
+    override fun allocationSize(value: java.nio.ByteBuffer): ULong =
+        error("ByRef bytes have no RustBuffer allocation size: zero-copy &[u8] is only supported in argument position, not nested in records/options/etc.")
 }
 /**
  * The FfiConverter interface handles converter types to and from the FFI
@@ -259,23 +272,71 @@ interface UniffiRustCallStatusErrorHandler<E> {
     fun lift(error_buf: RustBuffer.ByValue): E;
 }
 
+/**
+ * Reusable native memory for the `RustCallStatus` out-parameter of Kotlin -> Rust calls.
+ *
+ * Every FFI function that can fail takes a pointer to a `RustCallStatus`, which Rust writes to
+ * only when the call fails. Passing a `UniffiRustCallStatus` JNA `Structure` for it means
+ * allocating the Structure (and its nested `RustBuffer` and native `Memory`) on every call, and
+ * JNA copying it to and from native memory by reflection before and after the call. That costs
+ * far more than the call itself. Instead, FFI functions take the status as a plain `Pointer` to
+ * this buffer, and a `Structure` is only built when Rust reports an error.
+ *
+ * Rust expects the caller to have set the status to success before the call, and leaves it alone
+ * when the call succeeds. One buffer per thread is enough, even when a call re-enters Rust from a
+ * callback interface on the same thread, as long as whoever reads a failure also resets the
+ * buffer (`takeFailure`). The buffer is then all zeros at every moment except between Rust
+ * writing a failure and the caller reading it, so an inner call's failure can't become the
+ * result of the call it's nested in, and a successful call reads the zeros Rust left untouched.
+ *
+ * Thread safety: each thread has its own buffer (a `ThreadLocal`), and Rust only writes to the
+ * status during the call, on the calling thread, so a buffer is never shared between threads.
+ *
+ * @suppress
+ */
+internal object UniffiRustCallStatusBuffer {
+    private val size: Int = UniffiRustCallStatus().size()
+
+    // Not `ThreadLocal.withInitial`, which needs Android API level 26.
+    private val buffer = object : ThreadLocal<com.sun.jna.Memory>() {
+        override fun initialValue() = com.sun.jna.Memory(size.toLong()).also { it.clear() }
+    }
+
+    // get() is nullable on some platforms (Android) and not on others (JDK).
+    // `!!` ensures it works in both environments.
+    // `get()` never returns a null value since we implement `initialValue()`.
+    fun get(): Pointer = buffer.get()!!
+
+    /** Copy a failed call's status out for the error handlers and reset the buffer to success. */
+    fun takeFailure(buffer: Pointer): UniffiRustCallStatus {
+        val status = UniffiRustCallStatus()
+        status.pointer.write(0, buffer.getByteArray(0, size), 0, size)
+        status.read()
+        buffer.setByte(0, UNIFFI_CALL_SUCCESS)
+        return status
+    }
+}
+
 // Helpers for calling Rust
 // In practice we usually need to be synchronized to call this safely, so it doesn't
 // synchronize itself
 
 // Call a rust function that returns a Result<>.  Pass in the Error class companion that corresponds to the Err
-private inline fun <U, E: kotlin.Exception> uniffiRustCallWithError(errorHandler: UniffiRustCallStatusErrorHandler<E>, callback: (UniffiRustCallStatus) -> U): U {
-    var status = UniffiRustCallStatus()
+//
+// `callback` receives a pointer to the `RustCallStatus` to pass to the FFI function.
+private inline fun <U, E: kotlin.Exception> uniffiRustCallWithError(errorHandler: UniffiRustCallStatusErrorHandler<E>, callback: (Pointer) -> U): U {
+    val status = UniffiRustCallStatusBuffer.get()
     val return_value = callback(status)
-    uniffiCheckCallStatus(errorHandler, status)
+    // `code` is the first field, a single byte.
+    if (status.getByte(0) != UNIFFI_CALL_SUCCESS) {
+        uniffiHandleCallError(errorHandler, UniffiRustCallStatusBuffer.takeFailure(status))
+    }
     return return_value
 }
 
-// Check UniffiRustCallStatus and throw an error if the call wasn't successful
-private fun<E: kotlin.Exception> uniffiCheckCallStatus(errorHandler: UniffiRustCallStatusErrorHandler<E>, status: UniffiRustCallStatus) {
-    if (status.isSuccess()) {
-        return
-    } else if (status.isError()) {
+// Throw the exception for a failed call's UniffiRustCallStatus
+private fun<E: kotlin.Exception> uniffiHandleCallError(errorHandler: UniffiRustCallStatusErrorHandler<E>, status: UniffiRustCallStatus): Nothing {
+    if (status.isError()) {
         throw errorHandler.lift(status.error_buf)
     } else if (status.isPanic()) {
         // when the rust code sees a panic, it tries to construct a rustbuffer
@@ -287,7 +348,7 @@ private fun<E: kotlin.Exception> uniffiCheckCallStatus(errorHandler: UniffiRustC
             throw InternalException("Rust panic")
         }
     } else {
-        throw InternalException("Unknown rust call status: $status.code")
+        throw InternalException("Unknown rust call status: ${status.code}")
     }
 }
 
@@ -304,7 +365,7 @@ object UniffiNullRustCallStatusErrorHandler: UniffiRustCallStatusErrorHandler<In
 }
 
 // Call a rust function that returns a plain value
-private inline fun <U> uniffiRustCall(callback: (UniffiRustCallStatus) -> U): U {
+private inline fun <U> uniffiRustCall(callback: (Pointer) -> U): U {
     return uniffiRustCallWithError(UniffiNullRustCallStatusErrorHandler, callback)
 }
 
@@ -315,9 +376,10 @@ internal inline fun<T> uniffiTraitInterfaceCall(
 ) {
     try {
         writeReturn(makeCall())
-    } catch(e: kotlin.Exception) {
+    } catch(e: kotlin.Throwable) {
+        val err = try { e.stackTraceToString() } catch(_: Throwable) { "" }
         callStatus.code = UNIFFI_CALL_UNEXPECTED_ERROR
-        callStatus.error_buf = FfiConverterString.lower(e.toString())
+        callStatus.error_buf = FfiConverterString.lower(err)
     }
 }
 
@@ -329,31 +391,44 @@ internal inline fun<T, reified E: Throwable> uniffiTraitInterfaceCallWithError(
 ) {
     try {
         writeReturn(makeCall())
-    } catch(e: kotlin.Exception) {
+    } catch(e: kotlin.Throwable) {
         if (e is E) {
             callStatus.code = UNIFFI_CALL_ERROR
             callStatus.error_buf = lowerError(e)
         } else {
+            val err = try { e.stackTraceToString() } catch(_: Throwable) { "" }
             callStatus.code = UNIFFI_CALL_UNEXPECTED_ERROR
-            callStatus.error_buf = FfiConverterString.lower(e.toString())
+            callStatus.error_buf = FfiConverterString.lower(err)
         }
     }
 }
+// Initial value and increment amount for handles. 
+// These ensure that Kotlin-generated handles always have the lowest bit set
+private const val UNIFFI_HANDLEMAP_INITIAL = 1.toLong()
+private const val UNIFFI_HANDLEMAP_DELTA = 2.toLong()
+
 // Map handles to objects
 //
 // This is used pass an opaque 64-bit handle representing a foreign object to the Rust code.
 internal class UniffiHandleMap<T: Any> {
     private val map = ConcurrentHashMap<Long, T>()
-    private val counter = java.util.concurrent.atomic.AtomicLong(0)
+    // Start 
+    private val counter = java.util.concurrent.atomic.AtomicLong(UNIFFI_HANDLEMAP_INITIAL)
 
     val size: Int
         get() = map.size
 
     // Insert a new object into the handle map and get a handle for it
     fun insert(obj: T): Long {
-        val handle = counter.getAndAdd(1)
+        val handle = counter.getAndAdd(UNIFFI_HANDLEMAP_DELTA)
         map.put(handle, obj)
         return handle
+    }
+
+    // Clone a handle, creating a new one
+    fun clone(handle: Long): Long {
+        val obj = map.get(handle) ?: throw InternalException("UniffiHandleMap.clone: Invalid handle")
+        return insert(obj)
     }
 
     // Get an object from the handle map
@@ -378,281 +453,260 @@ private fun findLibraryName(componentName: String): String {
     return "privcord_ffi"
 }
 
-private inline fun <reified Lib : Library> loadIndirect(
-    componentName: String
-): Lib {
-    return Native.load<Lib>(findLibraryName(componentName), Lib::class.java)
-}
-
 // Define FFI callback types
 internal interface UniffiRustFutureContinuationCallback : com.sun.jna.Callback {
     fun callback(`data`: Long,`pollResult`: Byte,)
 }
-internal interface UniffiForeignFutureFree : com.sun.jna.Callback {
+internal interface UniffiForeignFutureDroppedCallback : com.sun.jna.Callback {
     fun callback(`handle`: Long,)
 }
 internal interface UniffiCallbackInterfaceFree : com.sun.jna.Callback {
     fun callback(`handle`: Long,)
 }
+internal interface UniffiCallbackInterfaceClone : com.sun.jna.Callback {
+    fun callback(`handle`: Long,)
+    : Long
+}
 @Structure.FieldOrder("handle", "free")
-internal open class UniffiForeignFuture(
+internal open class UniffiForeignFutureDroppedCallbackStruct(
     @JvmField internal var `handle`: Long = 0.toLong(),
-    @JvmField internal var `free`: UniffiForeignFutureFree? = null,
+    @JvmField internal var `free`: UniffiForeignFutureDroppedCallback? = null,
 ) : Structure() {
     class UniffiByValue(
         `handle`: Long = 0.toLong(),
-        `free`: UniffiForeignFutureFree? = null,
-    ): UniffiForeignFuture(`handle`,`free`,), Structure.ByValue
+        `free`: UniffiForeignFutureDroppedCallback? = null,
+    ): UniffiForeignFutureDroppedCallbackStruct(`handle`,`free`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFuture) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureDroppedCallbackStruct) {
         `handle` = other.`handle`
         `free` = other.`free`
     }
 
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructU8(
+internal open class UniffiForeignFutureResultU8(
     @JvmField internal var `returnValue`: Byte = 0.toByte(),
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Byte = 0.toByte(),
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructU8(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultU8(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructU8) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultU8) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteU8 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructU8.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultU8.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructI8(
+internal open class UniffiForeignFutureResultI8(
     @JvmField internal var `returnValue`: Byte = 0.toByte(),
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Byte = 0.toByte(),
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructI8(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultI8(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructI8) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultI8) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteI8 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructI8.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultI8.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructU16(
+internal open class UniffiForeignFutureResultU16(
     @JvmField internal var `returnValue`: Short = 0.toShort(),
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Short = 0.toShort(),
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructU16(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultU16(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructU16) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultU16) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteU16 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructU16.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultU16.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructI16(
+internal open class UniffiForeignFutureResultI16(
     @JvmField internal var `returnValue`: Short = 0.toShort(),
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Short = 0.toShort(),
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructI16(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultI16(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructI16) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultI16) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteI16 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructI16.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultI16.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructU32(
+internal open class UniffiForeignFutureResultU32(
     @JvmField internal var `returnValue`: Int = 0,
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Int = 0,
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructU32(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultU32(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructU32) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultU32) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteU32 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructU32.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultU32.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructI32(
+internal open class UniffiForeignFutureResultI32(
     @JvmField internal var `returnValue`: Int = 0,
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Int = 0,
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructI32(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultI32(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructI32) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultI32) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteI32 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructI32.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultI32.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructU64(
+internal open class UniffiForeignFutureResultU64(
     @JvmField internal var `returnValue`: Long = 0.toLong(),
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Long = 0.toLong(),
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructU64(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultU64(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructU64) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultU64) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteU64 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructU64.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultU64.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructI64(
+internal open class UniffiForeignFutureResultI64(
     @JvmField internal var `returnValue`: Long = 0.toLong(),
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Long = 0.toLong(),
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructI64(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultI64(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructI64) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultI64) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteI64 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructI64.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultI64.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructF32(
+internal open class UniffiForeignFutureResultF32(
     @JvmField internal var `returnValue`: Float = 0.0f,
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Float = 0.0f,
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructF32(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultF32(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructF32) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultF32) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteF32 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructF32.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultF32.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructF64(
+internal open class UniffiForeignFutureResultF64(
     @JvmField internal var `returnValue`: Double = 0.0,
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: Double = 0.0,
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructF64(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultF64(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructF64) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultF64) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteF64 : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructF64.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultF64.UniffiByValue,)
 }
 @Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructPointer(
-    @JvmField internal var `returnValue`: Pointer = Pointer.NULL,
-    @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-) : Structure() {
-    class UniffiByValue(
-        `returnValue`: Pointer = Pointer.NULL,
-        `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructPointer(`returnValue`,`callStatus`,), Structure.ByValue
-
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructPointer) {
-        `returnValue` = other.`returnValue`
-        `callStatus` = other.`callStatus`
-    }
-
-}
-internal interface UniffiForeignFutureCompletePointer : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructPointer.UniffiByValue,)
-}
-@Structure.FieldOrder("returnValue", "callStatus")
-internal open class UniffiForeignFutureStructRustBuffer(
+internal open class UniffiForeignFutureResultRustBuffer(
     @JvmField internal var `returnValue`: RustBuffer.ByValue = RustBuffer.ByValue(),
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `returnValue`: RustBuffer.ByValue = RustBuffer.ByValue(),
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructRustBuffer(`returnValue`,`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultRustBuffer(`returnValue`,`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructRustBuffer) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultRustBuffer) {
         `returnValue` = other.`returnValue`
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteRustBuffer : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructRustBuffer.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultRustBuffer.UniffiByValue,)
 }
 @Structure.FieldOrder("callStatus")
-internal open class UniffiForeignFutureStructVoid(
+internal open class UniffiForeignFutureResultVoid(
     @JvmField internal var `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
 ) : Structure() {
     class UniffiByValue(
         `callStatus`: UniffiRustCallStatus.ByValue = UniffiRustCallStatus.ByValue(),
-    ): UniffiForeignFutureStructVoid(`callStatus`,), Structure.ByValue
+    ): UniffiForeignFutureResultVoid(`callStatus`,), Structure.ByValue
 
-   internal fun uniffiSetValue(other: UniffiForeignFutureStructVoid) {
+   internal fun uniffiSetValue(other: UniffiForeignFutureResultVoid) {
         `callStatus` = other.`callStatus`
     }
 
 }
 internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
-    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureStructVoid.UniffiByValue,)
+    fun callback(`callbackData`: Long,`result`: UniffiForeignFutureResultVoid.UniffiByValue,)
 }
 internal interface UniffiCallbackInterfaceGameTransportCallbacksMethod0 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`peer`: RustBuffer.ByValue,`reliable`: Byte,`bytes`: RustBuffer.ByValue,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
@@ -702,100 +756,117 @@ internal interface UniffiCallbackInterfaceTransportCallbacksMethod5 : com.sun.jn
 internal interface UniffiCallbackInterfaceTransportCallbacksMethod6 : com.sun.jna.Callback {
     fun callback(`uniffiHandle`: Long,`mailbox`: RustBuffer.ByValue,`blob`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`ttlSec`: Int,`uniffiOutReturn`: ByteByReference,uniffiCallStatus: UniffiRustCallStatus,)
 }
-@Structure.FieldOrder("sendGameBinary", "uniffiFree")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "sendGameBinary")
 internal open class UniffiVTableCallbackInterfaceGameTransportCallbacks(
-    @JvmField internal var `sendGameBinary`: UniffiCallbackInterfaceGameTransportCallbacksMethod0? = null,
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `sendGameBinary`: UniffiCallbackInterfaceGameTransportCallbacksMethod0? = null,
 ) : Structure() {
     class UniffiByValue(
-        `sendGameBinary`: UniffiCallbackInterfaceGameTransportCallbacksMethod0? = null,
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceGameTransportCallbacks(`sendGameBinary`,`uniffiFree`,), Structure.ByValue
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `sendGameBinary`: UniffiCallbackInterfaceGameTransportCallbacksMethod0? = null,
+    ): UniffiVTableCallbackInterfaceGameTransportCallbacks(`uniffiFree`,`uniffiClone`,`sendGameBinary`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceGameTransportCallbacks) {
-        `sendGameBinary` = other.`sendGameBinary`
         `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `sendGameBinary` = other.`sendGameBinary`
     }
 
 }
-@Structure.FieldOrder("decryptText", "uniffiFree")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "decryptText")
 internal open class UniffiVTableCallbackInterfaceLegacyDecryptor(
-    @JvmField internal var `decryptText`: UniffiCallbackInterfaceLegacyDecryptorMethod0? = null,
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `decryptText`: UniffiCallbackInterfaceLegacyDecryptorMethod0? = null,
 ) : Structure() {
     class UniffiByValue(
-        `decryptText`: UniffiCallbackInterfaceLegacyDecryptorMethod0? = null,
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceLegacyDecryptor(`decryptText`,`uniffiFree`,), Structure.ByValue
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `decryptText`: UniffiCallbackInterfaceLegacyDecryptorMethod0? = null,
+    ): UniffiVTableCallbackInterfaceLegacyDecryptor(`uniffiFree`,`uniffiClone`,`decryptText`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceLegacyDecryptor) {
-        `decryptText` = other.`decryptText`
         `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `decryptText` = other.`decryptText`
     }
 
 }
-@Structure.FieldOrder("fileBytes", "uniffiFree")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "fileBytes")
 internal open class UniffiVTableCallbackInterfaceLegacyFiles(
-    @JvmField internal var `fileBytes`: UniffiCallbackInterfaceLegacyFilesMethod0? = null,
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `fileBytes`: UniffiCallbackInterfaceLegacyFilesMethod0? = null,
 ) : Structure() {
     class UniffiByValue(
-        `fileBytes`: UniffiCallbackInterfaceLegacyFilesMethod0? = null,
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceLegacyFiles(`fileBytes`,`uniffiFree`,), Structure.ByValue
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `fileBytes`: UniffiCallbackInterfaceLegacyFilesMethod0? = null,
+    ): UniffiVTableCallbackInterfaceLegacyFiles(`uniffiFree`,`uniffiClone`,`fileBytes`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceLegacyFiles) {
-        `fileBytes` = other.`fileBytes`
         `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `fileBytes` = other.`fileBytes`
     }
 
 }
-@Structure.FieldOrder("messageReceived", "uniffiFree")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "messageReceived")
 internal open class UniffiVTableCallbackInterfaceNotifierCallbacks(
-    @JvmField internal var `messageReceived`: UniffiCallbackInterfaceNotifierCallbacksMethod0? = null,
     @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+    @JvmField internal var `messageReceived`: UniffiCallbackInterfaceNotifierCallbacksMethod0? = null,
 ) : Structure() {
     class UniffiByValue(
-        `messageReceived`: UniffiCallbackInterfaceNotifierCallbacksMethod0? = null,
         `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceNotifierCallbacks(`messageReceived`,`uniffiFree`,), Structure.ByValue
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
+        `messageReceived`: UniffiCallbackInterfaceNotifierCallbacksMethod0? = null,
+    ): UniffiVTableCallbackInterfaceNotifierCallbacks(`uniffiFree`,`uniffiClone`,`messageReceived`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceNotifierCallbacks) {
-        `messageReceived` = other.`messageReceived`
         `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
+        `messageReceived` = other.`messageReceived`
     }
 
 }
-@Structure.FieldOrder("loadIdentity", "saveIdentity", "deleteIdentity", "loadDatabaseKey", "saveDatabaseKey", "uniffiFree")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "loadIdentity", "saveIdentity", "deleteIdentity", "loadDatabaseKey", "saveDatabaseKey")
 internal open class UniffiVTableCallbackInterfaceSecureStoreCallbacks(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
     @JvmField internal var `loadIdentity`: UniffiCallbackInterfaceSecureStoreCallbacksMethod0? = null,
     @JvmField internal var `saveIdentity`: UniffiCallbackInterfaceSecureStoreCallbacksMethod1? = null,
     @JvmField internal var `deleteIdentity`: UniffiCallbackInterfaceSecureStoreCallbacksMethod2? = null,
     @JvmField internal var `loadDatabaseKey`: UniffiCallbackInterfaceSecureStoreCallbacksMethod3? = null,
     @JvmField internal var `saveDatabaseKey`: UniffiCallbackInterfaceSecureStoreCallbacksMethod4? = null,
-    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
 ) : Structure() {
     class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
         `loadIdentity`: UniffiCallbackInterfaceSecureStoreCallbacksMethod0? = null,
         `saveIdentity`: UniffiCallbackInterfaceSecureStoreCallbacksMethod1? = null,
         `deleteIdentity`: UniffiCallbackInterfaceSecureStoreCallbacksMethod2? = null,
         `loadDatabaseKey`: UniffiCallbackInterfaceSecureStoreCallbacksMethod3? = null,
         `saveDatabaseKey`: UniffiCallbackInterfaceSecureStoreCallbacksMethod4? = null,
-        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceSecureStoreCallbacks(`loadIdentity`,`saveIdentity`,`deleteIdentity`,`loadDatabaseKey`,`saveDatabaseKey`,`uniffiFree`,), Structure.ByValue
+    ): UniffiVTableCallbackInterfaceSecureStoreCallbacks(`uniffiFree`,`uniffiClone`,`loadIdentity`,`saveIdentity`,`deleteIdentity`,`loadDatabaseKey`,`saveDatabaseKey`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceSecureStoreCallbacks) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
         `loadIdentity` = other.`loadIdentity`
         `saveIdentity` = other.`saveIdentity`
         `deleteIdentity` = other.`deleteIdentity`
         `loadDatabaseKey` = other.`loadDatabaseKey`
         `saveDatabaseKey` = other.`saveDatabaseKey`
-        `uniffiFree` = other.`uniffiFree`
     }
 
 }
-@Structure.FieldOrder("send", "sendRaw", "close", "signalAvailable", "signalSubscribe", "signalUnsubscribe", "signalPut", "uniffiFree")
+@Structure.FieldOrder("uniffiFree", "uniffiClone", "send", "sendRaw", "close", "signalAvailable", "signalSubscribe", "signalUnsubscribe", "signalPut")
 internal open class UniffiVTableCallbackInterfaceTransportCallbacks(
+    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+    @JvmField internal var `uniffiClone`: UniffiCallbackInterfaceClone? = null,
     @JvmField internal var `send`: UniffiCallbackInterfaceTransportCallbacksMethod0? = null,
     @JvmField internal var `sendRaw`: UniffiCallbackInterfaceTransportCallbacksMethod1? = null,
     @JvmField internal var `close`: UniffiCallbackInterfaceTransportCallbacksMethod2? = null,
@@ -803,9 +874,10 @@ internal open class UniffiVTableCallbackInterfaceTransportCallbacks(
     @JvmField internal var `signalSubscribe`: UniffiCallbackInterfaceTransportCallbacksMethod4? = null,
     @JvmField internal var `signalUnsubscribe`: UniffiCallbackInterfaceTransportCallbacksMethod5? = null,
     @JvmField internal var `signalPut`: UniffiCallbackInterfaceTransportCallbacksMethod6? = null,
-    @JvmField internal var `uniffiFree`: UniffiCallbackInterfaceFree? = null,
 ) : Structure() {
     class UniffiByValue(
+        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
+        `uniffiClone`: UniffiCallbackInterfaceClone? = null,
         `send`: UniffiCallbackInterfaceTransportCallbacksMethod0? = null,
         `sendRaw`: UniffiCallbackInterfaceTransportCallbacksMethod1? = null,
         `close`: UniffiCallbackInterfaceTransportCallbacksMethod2? = null,
@@ -813,10 +885,11 @@ internal open class UniffiVTableCallbackInterfaceTransportCallbacks(
         `signalSubscribe`: UniffiCallbackInterfaceTransportCallbacksMethod4? = null,
         `signalUnsubscribe`: UniffiCallbackInterfaceTransportCallbacksMethod5? = null,
         `signalPut`: UniffiCallbackInterfaceTransportCallbacksMethod6? = null,
-        `uniffiFree`: UniffiCallbackInterfaceFree? = null,
-    ): UniffiVTableCallbackInterfaceTransportCallbacks(`send`,`sendRaw`,`close`,`signalAvailable`,`signalSubscribe`,`signalUnsubscribe`,`signalPut`,`uniffiFree`,), Structure.ByValue
+    ): UniffiVTableCallbackInterfaceTransportCallbacks(`uniffiFree`,`uniffiClone`,`send`,`sendRaw`,`close`,`signalAvailable`,`signalSubscribe`,`signalUnsubscribe`,`signalPut`,), Structure.ByValue
 
    internal fun uniffiSetValue(other: UniffiVTableCallbackInterfaceTransportCallbacks) {
+        `uniffiFree` = other.`uniffiFree`
+        `uniffiClone` = other.`uniffiClone`
         `send` = other.`send`
         `sendRaw` = other.`sendRaw`
         `close` = other.`close`
@@ -824,1719 +897,1347 @@ internal open class UniffiVTableCallbackInterfaceTransportCallbacks(
         `signalSubscribe` = other.`signalSubscribe`
         `signalUnsubscribe` = other.`signalUnsubscribe`
         `signalPut` = other.`signalPut`
-        `uniffiFree` = other.`uniffiFree`
     }
 
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
-internal interface UniffiLib : Library {
-    companion object {
-        internal val INSTANCE: UniffiLib by lazy {
-            loadIndirect<UniffiLib>(componentName = "privcord_ffi")
-            .also { lib: UniffiLib ->
-                uniffiCheckContractApiVersion(lib)
-                uniffiCheckApiChecksums(lib)
-                uniffiCallbackInterfaceGameTransportCallbacks.register(lib)
-                uniffiCallbackInterfaceLegacyDecryptor.register(lib)
-                uniffiCallbackInterfaceLegacyFiles.register(lib)
-                uniffiCallbackInterfaceNotifierCallbacks.register(lib)
-                uniffiCallbackInterfaceSecureStoreCallbacks.register(lib)
-                uniffiCallbackInterfaceTransportCallbacks.register(lib)
-                }
-        }
-        
-        // The Cleaner for the whole library
-        internal val CLEANER: UniffiCleaner by lazy {
-            UniffiCleaner.create()
-        }
+// For large crates we prevent `MethodTooLargeException` (see #2340)
+// N.B. the name of the extension is very misleading, since it is
+// rather `InterfaceTooLargeException`, caused by too many methods
+// in the interface for large crates.
+//
+// By splitting the otherwise huge interface into two parts
+// * UniffiLib (this)
+// * IntegrityCheckingUniffiLib
+// And all checksum methods are put into `IntegrityCheckingUniffiLib`
+// we allow for ~2x as many methods in the UniffiLib interface.
+//
+// Note: above all written when we used JNA's `loadIndirect` etc.
+// We now use JNA's "direct mapping" - unclear if same considerations apply exactly.
+internal object IntegrityCheckingUniffiLib {
+    init {
+        Native.register(IntegrityCheckingUniffiLib::class.java, findLibraryName(componentName = "privcord_ffi"))
+        uniffiCheckContractApiVersion(this)
+        uniffiCheckApiChecksums(this)
     }
 
-    fun uniffi_privcord_ffi_fn_clone_gametransportcallbacks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_free_gametransportcallbacks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_init_callback_vtable_gametransportcallbacks(`vtable`: UniffiVTableCallbackInterfaceGameTransportCallbacks,
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_gametransportcallbacks_send_game_binary(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`reliable`: Byte,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_clone_legacydecryptor(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_free_legacydecryptor(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_init_callback_vtable_legacydecryptor(`vtable`: UniffiVTableCallbackInterfaceLegacyDecryptor,
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_legacydecryptor_decrypt_text(`ptr`: Pointer,`payload`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_clone_legacyfiles(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_free_legacyfiles(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_init_callback_vtable_legacyfiles(`vtable`: UniffiVTableCallbackInterfaceLegacyFiles,
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_legacyfiles_file_bytes(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_clone_notifiercallbacks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_free_notifiercallbacks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_init_callback_vtable_notifiercallbacks(`vtable`: UniffiVTableCallbackInterfaceNotifierCallbacks,
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_notifiercallbacks_message_received(`ptr`: Pointer,`conversation`: RustBuffer.ByValue,`sender`: RustBuffer.ByValue,`preview`: RustBuffer.ByValue,`silent`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_clone_privcordengine(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_free_privcordengine(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_constructor_privcordengine_start(`dbPath`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,`secure`: Pointer,`transport`: Pointer,`notifier`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_method_privcordengine_accept_invite(`ptr`: Pointer,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_accept_request(`ptr`: Pointer,`uid`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_add_contact(`ptr`: Pointer,`card`: RustBuffer.ByValue,`verified`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_add_group_member(`ptr`: Pointer,`group`: RustBuffer.ByValue,`uid`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_begin_file_upload(`ptr`: Pointer,`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_ble_secret(`ptr`: Pointer,`peer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_cancel_device_link(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_cancel_device_removal(`ptr`: Pointer,`device`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_cancel_file_upload(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_cancel_scheduled(`ptr`: Pointer,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_chat_tool(`ptr`: Pointer,`action`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_chat_window(`ptr`: Pointer,`active`: RustBuffer.ByValue,`limit`: Int,`known`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_clear_answer(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_close_game(`ptr`: Pointer,`peer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_confirm_device_link(`ptr`: Pointer,`accept`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_create_group(`ptr`: Pointer,`name`: RustBuffer.ByValue,`members`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_create_identity(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_create_invite(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_delete_message(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,`everyone`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_diag_clear(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_diag_export(`ptr`: Pointer,`about`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_diag_log(`ptr`: Pointer,`category`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`detail`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_diag_status_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_diagnostics_json(`ptr`: Pointer,`appJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_dismiss_legacy_group(`ptr`: Pointer,`oldId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_dismiss_request(`ptr`: Pointer,`uid`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_export_backup(`ptr`: Pointer,`passphrase`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_finish_file_upload(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`size`: Long,`replyTo`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_finish_group_file_upload(`ptr`: Pointer,`group`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`size`: Long,`replyTo`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_frame_received(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`frame`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_game_bytes_received(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`reliable`: Byte,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_game_channel(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`reliable`: Byte,`open`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_host_scanned_link(`ptr`: Pointer,`code`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_import_backup(`ptr`: Pointer,`text`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_insight(`ptr`: Pointer,`name`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_join_channel(`ptr`: Pointer,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_join_device_link(`ptr`: Pointer,`code`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_lan_beacon(`ptr`: Pointer,`port`: Short,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_lan_beacon_seen(`ptr`: Pointer,`beacon`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_last_wipe_report(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_leave_channel(`ptr`: Pointer,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_leave_group(`ptr`: Pointer,`group`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_link_down(`ptr`: Pointer,`peer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_link_up(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_load_file(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_mark_conversation_read(`ptr`: Pointer,`conversation`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_mark_read(`ptr`: Pointer,`peer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_mesh_frame(`ptr`: Pointer,`link`: RustBuffer.ByValue,`frame`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_mesh_hops_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_mesh_link_down(`ptr`: Pointer,`link`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_mesh_link_up(`ptr`: Pointer,`link`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_message_receipts_json(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_messages_before(`ptr`: Pointer,`conversation`: RustBuffer.ByValue,`before`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_next_event(`ptr`: Pointer,`timeoutMs`: Int,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_open_game(`ptr`: Pointer,`peer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_own_card(`ptr`: Pointer,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_prefs_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_preview_invite(`ptr`: Pointer,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_quick_send_times_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_react(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_recover_identity(`ptr`: Pointer,`phrase`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_recreate_legacy_group(`ptr`: Pointer,`oldId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_remove_contact(`ptr`: Pointer,`uid`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_remove_device_now(`ptr`: Pointer,`device`: RustBuffer.ByValue,`phrase`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_remove_group_member(`ptr`: Pointer,`group`: RustBuffer.ByValue,`uid`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_rename_contact(`ptr`: Pointer,`uid`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_rename_group(`ptr`: Pointer,`group`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_repair_contact(`ptr`: Pointer,`uid`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_request_chat(`ptr`: Pointer,`uid`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_request_device_removal(`ptr`: Pointer,`device`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_reset_dial_backoff(`ptr`: Pointer,`peer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_retry_answer(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_retry_message(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_save_file_path(`ptr`: Pointer,`messageId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_schedule_message(`ptr`: Pointer,`target`: RustBuffer.ByValue,`group`: Byte,`text`: RustBuffer.ByValue,`at`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_search(`ptr`: Pointer,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_self_test_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_send_channel_message(`ptr`: Pointer,`name`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_send_file(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_send_file_path(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_send_game(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`reliable`: Byte,`bytes`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_send_group_file(`ptr`: Pointer,`group`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_send_group_file_path(`ptr`: Pointer,`group`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_send_group_message(`ptr`: Pointer,`group`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_send_message(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_send_signal(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`sdp`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_accept_requests(`ptr`: Pointer,`value`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_archived(`ptr`: Pointer,`conversation`: RustBuffer.ByValue,`archived`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_background_policy(`ptr`: Pointer,`internetSync`: Byte,`bulk`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_bulk_allowed(`ptr`: Pointer,`allowed`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_checked(`ptr`: Pointer,`uid`: RustBuffer.ByValue,`checked`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_diag_enabled(`ptr`: Pointer,`enabled`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_display_name(`ptr`: Pointer,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_game_transport(`ptr`: Pointer,`callbacks`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_group_only(`ptr`: Pointer,`value`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_link_path(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_mute_until(`ptr`: Pointer,`conversation`: RustBuffer.ByValue,`untilMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_muted(`ptr`: Pointer,`uid`: RustBuffer.ByValue,`muted`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_quiet_hours(`ptr`: Pointer,`enabled`: Byte,`from`: Short,`to`: Short,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_secure_screen(`ptr`: Pointer,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_silent(`ptr`: Pointer,`conversation`: RustBuffer.ByValue,`silent`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_store_forward(`ptr`: Pointer,`value`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_sync_media(`ptr`: Pointer,`on`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_set_utc_offset_minutes(`ptr`: Pointer,`minutes`: Int,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_should_notify(`ptr`: Pointer,`conversation`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_method_privcordengine_shutdown(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_signal_blob(`ptr`: Pointer,`mailbox`: RustBuffer.ByValue,`blob`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_snapshot(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_snapshot_recent(`ptr`: Pointer,`perChat`: Int,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_start_device_link(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_start_scan_link_offer(`ptr`: Pointer,`name`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_stop_invite(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_storage_by_chat_json(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_submit_link_code(`ptr`: Pointer,`digits`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_method_privcordengine_toggle_pin(`ptr`: Pointer,`conversation`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_privcordengine_wipe_conversation(`ptr`: Pointer,`conversation`: RustBuffer.ByValue,`eraseSession`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_wipe_everything(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_privcordengine_write_file_upload(`ptr`: Pointer,`id`: RustBuffer.ByValue,`size`: Long,`offset`: Long,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_clone_securestorecallbacks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_free_securestorecallbacks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_init_callback_vtable_securestorecallbacks(`vtable`: UniffiVTableCallbackInterfaceSecureStoreCallbacks,
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_securestorecallbacks_load_identity(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_securestorecallbacks_save_identity(`ptr`: Pointer,`secrets`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_method_securestorecallbacks_delete_identity(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_securestorecallbacks_load_database_key(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_securestorecallbacks_save_database_key(`ptr`: Pointer,`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_clone_signalingclient(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_free_signalingclient(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_constructor_signalingclient_new(`nostrRelays`: RustBuffer.ByValue,`relays`: RustBuffer.ByValue,`transportKeepsAlive`: Byte,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_method_signalingclient_next_tick_at(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_open_links(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
+    internal fun ensureInitialized() = Unit
+    external fun uniffi_privcord_ffi_checksum_func_background_plan(
     ): Int
-    fun uniffi_privcord_ffi_fn_method_signalingclient_put(`ptr`: Pointer,`mailbox`: RustBuffer.ByValue,`blob`: RustBuffer.ByValue,`live`: Byte,`ttlSec`: Int,`putId`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_remove(`ptr`: Pointer,`mailbox`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_socket_alive(`ptr`: Pointer,`url`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_signalingclient_socket_closed(`ptr`: Pointer,`url`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_socket_message(`ptr`: Pointer,`url`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_socket_opened(`ptr`: Pointer,`url`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_socket_refused(`ptr`: Pointer,`url`: RustBuffer.ByValue,`status`: Short,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_status(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_stop(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_subscribe(`ptr`: Pointer,`mailbox`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_suspect_all(`ptr`: Pointer,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_tick(`ptr`: Pointer,`nowMs`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_method_signalingclient_unsubscribe(`ptr`: Pointer,`mailbox`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_clone_transportcallbacks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun uniffi_privcord_ffi_fn_free_transportcallbacks(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_init_callback_vtable_transportcallbacks(`vtable`: UniffiVTableCallbackInterfaceTransportCallbacks,
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_transportcallbacks_send(`ptr`: Pointer,`peer`: RustBuffer.ByValue,`frame`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_method_transportcallbacks_send_raw(`ptr`: Pointer,`link`: RustBuffer.ByValue,`frame`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_method_transportcallbacks_close(`ptr`: Pointer,`peer`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_transportcallbacks_signal_available(`ptr`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_method_transportcallbacks_signal_subscribe(`ptr`: Pointer,`mailbox`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_method_transportcallbacks_signal_unsubscribe(`ptr`: Pointer,`mailbox`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_fn_method_transportcallbacks_signal_put(`ptr`: Pointer,`mailbox`: RustBuffer.ByValue,`blob`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`ttlSec`: Int,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_func_background_plan(`state`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_func_core_version(uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_func_import_legacy_android(`oldDbPath`: RustBuffer.ByValue,`decryptor`: Pointer,`newDbPath`: RustBuffer.ByValue,`ownUid`: RustBuffer.ByValue,`files`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_func_import_legacy_desktop(`oldDbPath`: RustBuffer.ByValue,`aesKey`: RustBuffer.ByValue,`newDbPath`: RustBuffer.ByValue,`ownUid`: RustBuffer.ByValue,`files`: Pointer,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_func_self_test(uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_func_server_fingerprint(`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun uniffi_privcord_ffi_fn_func_server_verify_capabilities(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`proof`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun uniffi_privcord_ffi_fn_func_server_verify_proof(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`sig`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun ffi_privcord_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun ffi_privcord_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun ffi_privcord_ffi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun ffi_privcord_ffi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun ffi_privcord_ffi_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_u8(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_u8(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun ffi_privcord_ffi_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_i8(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_i8(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Byte
-    fun ffi_privcord_ffi_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_u16(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_u16(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Short
-    fun ffi_privcord_ffi_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_i16(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_i16(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Short
-    fun ffi_privcord_ffi_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_u32(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_u32(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_privcord_ffi_checksum_func_core_version(
     ): Int
-    fun ffi_privcord_ffi_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_i32(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_i32(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+    external fun uniffi_privcord_ffi_checksum_func_import_legacy_android(
     ): Int
-    fun ffi_privcord_ffi_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_u64(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_u64(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
-    fun ffi_privcord_ffi_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_i64(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_i64(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Long
-    fun ffi_privcord_ffi_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_f32(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_f32(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Float
-    fun ffi_privcord_ffi_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_f64(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_f64(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Double
-    fun ffi_privcord_ffi_rust_future_poll_pointer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_pointer(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_pointer(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_pointer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Pointer
-    fun ffi_privcord_ffi_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_rust_buffer(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_rust_buffer(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): RustBuffer.ByValue
-    fun ffi_privcord_ffi_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_cancel_void(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_free_void(`handle`: Long,
-    ): Unit
-    fun ffi_privcord_ffi_rust_future_complete_void(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
-    ): Unit
-    fun uniffi_privcord_ffi_checksum_func_background_plan(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_func_core_version(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_func_import_legacy_android(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_func_import_legacy_desktop(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_func_self_test(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_func_server_fingerprint(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_func_server_verify_capabilities(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_func_server_verify_proof(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_gametransportcallbacks_send_game_binary(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_legacydecryptor_decrypt_text(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_legacyfiles_file_bytes(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_notifiercallbacks_message_received(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_accept_invite(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_accept_request(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_add_contact(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_add_group_member(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_begin_file_upload(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_ble_secret(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_cancel_device_link(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_cancel_device_removal(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_cancel_file_upload(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_cancel_scheduled(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_chat_tool(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_chat_window(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_clear_answer(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_close_game(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_confirm_device_link(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_create_group(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_create_identity(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_create_invite(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_delete_message(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_diag_clear(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_diag_export(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_diag_log(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_diag_status_json(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_diagnostics_json(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_dismiss_legacy_group(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_dismiss_request(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_export_backup(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_finish_file_upload(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_finish_group_file_upload(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_frame_received(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_game_bytes_received(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_game_channel(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_host_scanned_link(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_import_backup(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_insight(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_join_channel(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_join_device_link(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_lan_beacon(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_lan_beacon_seen(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_last_wipe_report(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_leave_channel(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_leave_group(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_link_down(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_link_up(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_load_file(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_mark_conversation_read(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_mark_read(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_mesh_frame(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_mesh_hops_json(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_mesh_link_down(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_mesh_link_up(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_message_receipts_json(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_messages_before(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_next_event(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_open_game(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_own_card(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_prefs_json(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_preview_invite(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_quick_send_times_json(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_react(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_recover_identity(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_recreate_legacy_group(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_remove_contact(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_remove_device_now(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_remove_group_member(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_rename_contact(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_rename_group(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_repair_contact(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_request_chat(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_request_device_removal(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_reset_dial_backoff(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_retry_answer(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_retry_message(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_save_file_path(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_schedule_message(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_search(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_self_test_json(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_send_channel_message(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_send_file(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_send_file_path(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_send_game(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_send_group_file(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_send_group_file_path(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_send_group_message(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_send_message(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_send_signal(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_accept_requests(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_archived(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_background_policy(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_bulk_allowed(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_checked(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_diag_enabled(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_display_name(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_game_transport(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_group_only(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_link_path(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_mute_until(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_muted(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_quiet_hours(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_secure_screen(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_silent(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_store_forward(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_sync_media(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_set_utc_offset_minutes(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_should_notify(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_shutdown(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_signal_blob(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_snapshot(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_snapshot_recent(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_start_device_link(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_start_scan_link_offer(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_stop_invite(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_storage_by_chat_json(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_submit_link_code(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_toggle_pin(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_wipe_conversation(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_wipe_everything(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_privcordengine_write_file_upload(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_load_identity(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_save_identity(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_delete_identity(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_load_database_key(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_save_database_key(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_next_tick_at(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_open_links(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_put(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_remove(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_alive(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_closed(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_message(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_opened(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_refused(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_status(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_stop(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_subscribe(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_suspect_all(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_tick(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_signalingclient_unsubscribe(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_transportcallbacks_send(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_transportcallbacks_send_raw(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_transportcallbacks_close(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_available(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_subscribe(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_unsubscribe(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_put(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_constructor_privcordengine_start(
-    ): Short
-    fun uniffi_privcord_ffi_checksum_constructor_signalingclient_new(
-    ): Short
-    fun ffi_privcord_ffi_uniffi_contract_version(
+    external fun uniffi_privcord_ffi_checksum_func_import_legacy_desktop(
     ): Int
-    
+    external fun uniffi_privcord_ffi_checksum_func_self_test(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_func_server_fingerprint(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_func_server_verify_capabilities(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_func_server_verify_proof(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_gametransportcallbacks_send_game_binary(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_legacydecryptor_decrypt_text(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_legacyfiles_file_bytes(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_notifiercallbacks_message_received(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_accept_invite(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_accept_request(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_add_contact(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_add_group_member(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_begin_file_upload(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_ble_secret(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_cancel_device_link(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_cancel_device_removal(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_cancel_file_upload(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_cancel_scheduled(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_chat_tool(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_chat_window(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_clear_answer(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_close_game(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_confirm_device_link(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_create_group(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_create_identity(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_create_invite(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_delete_message(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_diag_clear(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_diag_export(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_diag_log(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_diag_status_json(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_diagnostics_json(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_dismiss_legacy_group(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_dismiss_request(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_export_backup(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_finish_file_upload(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_finish_group_file_upload(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_frame_received(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_game_bytes_received(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_game_channel(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_host_scanned_link(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_import_backup(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_insight(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_join_channel(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_join_device_link(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_lan_beacon(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_lan_beacon_seen(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_last_wipe_report(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_leave_channel(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_leave_group(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_link_down(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_link_up(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_load_file(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_mark_conversation_read(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_mark_read(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_mesh_frame(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_mesh_hops_json(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_mesh_link_down(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_mesh_link_up(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_message_receipts_json(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_messages_before(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_next_event(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_open_game(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_own_card(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_prefs_json(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_preview_invite(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_quick_send_times_json(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_react(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_recover_identity(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_recreate_legacy_group(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_remove_contact(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_remove_device_now(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_remove_group_member(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_rename_contact(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_rename_group(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_repair_contact(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_request_chat(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_request_device_removal(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_reset_dial_backoff(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_retry_answer(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_retry_message(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_save_file_path(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_schedule_message(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_search(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_self_test_json(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_send_channel_message(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_send_file(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_send_file_path(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_send_game(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_send_group_file(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_send_group_file_path(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_send_group_message(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_send_message(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_send_signal(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_accept_requests(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_archived(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_background_policy(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_bulk_allowed(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_checked(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_diag_enabled(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_display_name(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_game_transport(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_group_only(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_link_path(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_mute_until(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_muted(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_quiet_hours(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_secure_screen(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_silent(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_store_forward(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_sync_media(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_set_utc_offset_minutes(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_should_notify(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_shutdown(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_signal_blob(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_snapshot(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_snapshot_recent(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_start_device_link(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_start_scan_link_offer(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_stop_invite(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_storage_by_chat_json(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_submit_link_code(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_toggle_pin(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_wipe_conversation(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_wipe_everything(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_privcordengine_write_file_upload(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_load_identity(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_save_identity(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_delete_identity(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_load_database_key(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_securestorecallbacks_save_database_key(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_next_tick_at(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_open_links(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_put(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_remove(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_alive(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_closed(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_message(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_opened(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_socket_refused(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_status(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_stop(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_subscribe(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_suspect_all(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_tick(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_signalingclient_unsubscribe(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_transportcallbacks_send(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_transportcallbacks_send_raw(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_transportcallbacks_close(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_available(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_subscribe(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_unsubscribe(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_put(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_constructor_privcordengine_start(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_constructor_signalingclient_new(
+    ): Int
+    external fun ffi_privcord_ffi_uniffi_contract_version(
+    ): Int
+
+        
 }
 
-private fun uniffiCheckContractApiVersion(lib: UniffiLib) {
+internal object UniffiLib {
+    
+    // The Cleaner for the whole library
+    internal val CLEANER: UniffiCleaner by lazy {
+        UniffiCleaner.create()
+    }
+    
+
+    init {
+        Native.register(UniffiLib::class.java, findLibraryName(componentName = "privcord_ffi"))
+        uniffiEnsureInitialized()
+        uniffiCallbackInterfaceGameTransportCallbacks.register(this)
+        uniffiCallbackInterfaceLegacyDecryptor.register(this)
+        uniffiCallbackInterfaceLegacyFiles.register(this)
+        uniffiCallbackInterfaceNotifierCallbacks.register(this)
+        uniffiCallbackInterfaceSecureStoreCallbacks.register(this)
+        uniffiCallbackInterfaceTransportCallbacks.register(this)
+        
+    }
+
+    internal fun ensureInitialized() = Unit
+    external fun uniffi_privcord_ffi_fn_clone_gametransportcallbacks(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_free_gametransportcallbacks(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_init_callback_vtable_gametransportcallbacks(`vtable`: UniffiVTableCallbackInterfaceGameTransportCallbacks,
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_gametransportcallbacks_send_game_binary(`ptr`: Long,`peer`: RustBuffer.ByValue,`reliable`: Byte,`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_clone_legacydecryptor(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_free_legacydecryptor(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_init_callback_vtable_legacydecryptor(`vtable`: UniffiVTableCallbackInterfaceLegacyDecryptor,
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_legacydecryptor_decrypt_text(`ptr`: Long,`payload`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_clone_legacyfiles(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_free_legacyfiles(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_init_callback_vtable_legacyfiles(`vtable`: UniffiVTableCallbackInterfaceLegacyFiles,
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_legacyfiles_file_bytes(`ptr`: Long,`messageId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_clone_notifiercallbacks(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_free_notifiercallbacks(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_init_callback_vtable_notifiercallbacks(`vtable`: UniffiVTableCallbackInterfaceNotifierCallbacks,
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_notifiercallbacks_message_received(`ptr`: Long,`conversation`: RustBuffer.ByValue,`sender`: RustBuffer.ByValue,`preview`: RustBuffer.ByValue,`silent`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_clone_privcordengine(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_free_privcordengine(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_constructor_privcordengine_start(`dbPath`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,`secure`: Long,`transport`: Long,`notifier`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_accept_invite(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_accept_request(`ptr`: Long,`uid`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_add_contact(`ptr`: Long,`card`: RustBuffer.ByValue,`verified`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_add_group_member(`ptr`: Long,`group`: RustBuffer.ByValue,`uid`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_begin_file_upload(`ptr`: Long,`size`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_ble_secret(`ptr`: Long,`peer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_cancel_device_link(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_cancel_device_removal(`ptr`: Long,`device`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_cancel_file_upload(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_cancel_scheduled(`ptr`: Long,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_chat_tool(`ptr`: Long,`action`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`value`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_chat_window(`ptr`: Long,`active`: RustBuffer.ByValue,`limit`: Int,`known`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_clear_answer(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_close_game(`ptr`: Long,`peer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_confirm_device_link(`ptr`: Long,`accept`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_create_group(`ptr`: Long,`name`: RustBuffer.ByValue,`members`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_create_identity(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_create_invite(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_delete_message(`ptr`: Long,`messageId`: RustBuffer.ByValue,`everyone`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_diag_clear(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_diag_export(`ptr`: Long,`about`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_diag_log(`ptr`: Long,`category`: RustBuffer.ByValue,`event`: RustBuffer.ByValue,`detail`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_diag_status_json(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_diagnostics_json(`ptr`: Long,`appJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_dismiss_legacy_group(`ptr`: Long,`oldId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_dismiss_request(`ptr`: Long,`uid`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_export_backup(`ptr`: Long,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_finish_file_upload(`ptr`: Long,`peer`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`size`: Long,`replyTo`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_finish_group_file_upload(`ptr`: Long,`group`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`size`: Long,`replyTo`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_frame_received(`ptr`: Long,`peer`: RustBuffer.ByValue,`frame`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_game_bytes_received(`ptr`: Long,`peer`: RustBuffer.ByValue,`reliable`: Byte,`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_game_channel(`ptr`: Long,`peer`: RustBuffer.ByValue,`reliable`: Byte,`open`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_host_scanned_link(`ptr`: Long,`code`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_import_backup(`ptr`: Long,`text`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_insight(`ptr`: Long,`name`: RustBuffer.ByValue,`inputJson`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_join_channel(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_join_device_link(`ptr`: Long,`code`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_lan_beacon(`ptr`: Long,`port`: Short,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_lan_beacon_seen(`ptr`: Long,`beacon`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_last_wipe_report(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_leave_channel(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_leave_group(`ptr`: Long,`group`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_link_down(`ptr`: Long,`peer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_link_up(`ptr`: Long,`peer`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_load_file(`ptr`: Long,`messageId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_mark_conversation_read(`ptr`: Long,`conversation`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_mark_read(`ptr`: Long,`peer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_mesh_frame(`ptr`: Long,`link`: RustBuffer.ByValue,`frame`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_mesh_hops_json(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_mesh_link_down(`ptr`: Long,`link`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_mesh_link_up(`ptr`: Long,`link`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_message_receipts_json(`ptr`: Long,`messageId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_messages_before(`ptr`: Long,`conversation`: RustBuffer.ByValue,`before`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_next_event(`ptr`: Long,`timeoutMs`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_open_game(`ptr`: Long,`peer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_own_card(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_prefs_json(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_preview_invite(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_quick_send_times_json(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_react(`ptr`: Long,`messageId`: RustBuffer.ByValue,`emoji`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_recover_identity(`ptr`: Long,`phrase`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_recreate_legacy_group(`ptr`: Long,`oldId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_remove_contact(`ptr`: Long,`uid`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_remove_device_now(`ptr`: Long,`device`: RustBuffer.ByValue,`phrase`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_remove_group_member(`ptr`: Long,`group`: RustBuffer.ByValue,`uid`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_rename_contact(`ptr`: Long,`uid`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_rename_group(`ptr`: Long,`group`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_repair_contact(`ptr`: Long,`uid`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_request_chat(`ptr`: Long,`uid`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_request_device_removal(`ptr`: Long,`device`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_reset_dial_backoff(`ptr`: Long,`peer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_retry_answer(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_retry_message(`ptr`: Long,`messageId`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_save_file_path(`ptr`: Long,`messageId`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_schedule_message(`ptr`: Long,`target`: RustBuffer.ByValue,`group`: Byte,`text`: RustBuffer.ByValue,`at`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_search(`ptr`: Long,`query`: RustBuffer.ByValue,`limit`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_self_test_json(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_send_channel_message(`ptr`: Long,`name`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_send_file(`ptr`: Long,`peer`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_send_file_path(`ptr`: Long,`peer`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_send_game(`ptr`: Long,`peer`: RustBuffer.ByValue,`reliable`: Byte,`bytes`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_send_group_file(`ptr`: Long,`group`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_send_group_file_path(`ptr`: Long,`group`: RustBuffer.ByValue,`name`: RustBuffer.ByValue,`mime`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_send_group_message(`ptr`: Long,`group`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_send_message(`ptr`: Long,`peer`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`replyTo`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_send_signal(`ptr`: Long,`peer`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`sdp`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_accept_requests(`ptr`: Long,`value`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_archived(`ptr`: Long,`conversation`: RustBuffer.ByValue,`archived`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_background_policy(`ptr`: Long,`internetSync`: Byte,`bulk`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_bulk_allowed(`ptr`: Long,`allowed`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_checked(`ptr`: Long,`uid`: RustBuffer.ByValue,`checked`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_diag_enabled(`ptr`: Long,`enabled`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_display_name(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_game_transport(`ptr`: Long,`callbacks`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_group_only(`ptr`: Long,`value`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_link_path(`ptr`: Long,`peer`: RustBuffer.ByValue,`path`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_mute_until(`ptr`: Long,`conversation`: RustBuffer.ByValue,`untilMs`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_muted(`ptr`: Long,`uid`: RustBuffer.ByValue,`muted`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_quiet_hours(`ptr`: Long,`enabled`: Byte,`from`: Short,`to`: Short,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_secure_screen(`ptr`: Long,`on`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_silent(`ptr`: Long,`conversation`: RustBuffer.ByValue,`silent`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_store_forward(`ptr`: Long,`value`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_sync_media(`ptr`: Long,`on`: Byte,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_set_utc_offset_minutes(`ptr`: Long,`minutes`: Int,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_should_notify(`ptr`: Long,`conversation`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_shutdown(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_signal_blob(`ptr`: Long,`mailbox`: RustBuffer.ByValue,`blob`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_snapshot(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_snapshot_recent(`ptr`: Long,`perChat`: Int,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_start_device_link(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_start_scan_link_offer(`ptr`: Long,`name`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_stop_invite(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_storage_by_chat_json(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_submit_link_code(`ptr`: Long,`digits`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_toggle_pin(`ptr`: Long,`conversation`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_wipe_conversation(`ptr`: Long,`conversation`: RustBuffer.ByValue,`eraseSession`: Byte,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_wipe_everything(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_privcordengine_write_file_upload(`ptr`: Long,`id`: RustBuffer.ByValue,`size`: Long,`offset`: Long,`data`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_clone_securestorecallbacks(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_free_securestorecallbacks(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_init_callback_vtable_securestorecallbacks(`vtable`: UniffiVTableCallbackInterfaceSecureStoreCallbacks,
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_securestorecallbacks_load_identity(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_securestorecallbacks_save_identity(`ptr`: Long,`secrets`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_method_securestorecallbacks_delete_identity(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_securestorecallbacks_load_database_key(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_securestorecallbacks_save_database_key(`ptr`: Long,`key`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_clone_signalingclient(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_free_signalingclient(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_constructor_signalingclient_new(`nostrRelays`: RustBuffer.ByValue,`relays`: RustBuffer.ByValue,`transportKeepsAlive`: Byte,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_next_tick_at(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_open_links(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Int
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_put(`ptr`: Long,`mailbox`: RustBuffer.ByValue,`blob`: RustBuffer.ByValue,`live`: Byte,`ttlSec`: Int,`putId`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_remove(`ptr`: Long,`mailbox`: RustBuffer.ByValue,`id`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_socket_alive(`ptr`: Long,`url`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_socket_closed(`ptr`: Long,`url`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_socket_message(`ptr`: Long,`url`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_socket_opened(`ptr`: Long,`url`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_socket_refused(`ptr`: Long,`url`: RustBuffer.ByValue,`status`: Short,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_status(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_stop(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_subscribe(`ptr`: Long,`mailbox`: RustBuffer.ByValue,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_suspect_all(`ptr`: Long,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_tick(`ptr`: Long,`nowMs`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_signalingclient_unsubscribe(`ptr`: Long,`mailbox`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_clone_transportcallbacks(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun uniffi_privcord_ffi_fn_free_transportcallbacks(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_init_callback_vtable_transportcallbacks(`vtable`: UniffiVTableCallbackInterfaceTransportCallbacks,
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_transportcallbacks_send(`ptr`: Long,`peer`: RustBuffer.ByValue,`frame`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_method_transportcallbacks_send_raw(`ptr`: Long,`link`: RustBuffer.ByValue,`frame`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_method_transportcallbacks_close(`ptr`: Long,`peer`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_transportcallbacks_signal_available(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_method_transportcallbacks_signal_subscribe(`ptr`: Long,`mailbox`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_method_transportcallbacks_signal_unsubscribe(`ptr`: Long,`mailbox`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun uniffi_privcord_ffi_fn_method_transportcallbacks_signal_put(`ptr`: Long,`mailbox`: RustBuffer.ByValue,`blob`: RustBuffer.ByValue,`kind`: RustBuffer.ByValue,`ttlSec`: Int,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_func_background_plan(`state`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_func_core_version(uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_func_import_legacy_android(`oldDbPath`: RustBuffer.ByValue,`decryptor`: Long,`newDbPath`: RustBuffer.ByValue,`ownUid`: RustBuffer.ByValue,`files`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_func_import_legacy_desktop(`oldDbPath`: RustBuffer.ByValue,`aesKey`: RustBuffer.ByValue,`newDbPath`: RustBuffer.ByValue,`ownUid`: RustBuffer.ByValue,`files`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_func_self_test(uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_func_server_fingerprint(`key`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_func_server_verify_capabilities(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`proof`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun uniffi_privcord_ffi_fn_func_server_verify_proof(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`sig`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun ffi_privcord_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun ffi_privcord_ffi_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun ffi_privcord_ffi_rustbuffer_free(`buf`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
+    external fun ffi_privcord_ffi_rustbuffer_reserve(`buf`: RustBuffer.ByValue,`additional`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun ffi_privcord_ffi_rust_future_poll_u8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_u8(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_u8(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_u8(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Int
+    external fun ffi_privcord_ffi_rust_future_poll_i8(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_i8(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_i8(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_i8(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Byte
+    external fun ffi_privcord_ffi_rust_future_poll_u16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_u16(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_u16(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_u16(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Int
+    external fun ffi_privcord_ffi_rust_future_poll_i16(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_i16(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_i16(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_i16(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Short
+    external fun ffi_privcord_ffi_rust_future_poll_u32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_u32(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_u32(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_u32(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Int
+    external fun ffi_privcord_ffi_rust_future_poll_i32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_i32(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_i32(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_i32(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Int
+    external fun ffi_privcord_ffi_rust_future_poll_u64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_u64(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_u64(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_u64(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun ffi_privcord_ffi_rust_future_poll_i64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_i64(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_i64(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_i64(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Long
+    external fun ffi_privcord_ffi_rust_future_poll_f32(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_f32(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_f32(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_f32(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Float
+    external fun ffi_privcord_ffi_rust_future_poll_f64(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_f64(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_f64(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_f64(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Double
+    external fun ffi_privcord_ffi_rust_future_poll_rust_buffer(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_rust_buffer(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_rust_buffer(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_rust_buffer(`handle`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun ffi_privcord_ffi_rust_future_poll_void(`handle`: Long,`callback`: UniffiRustFutureContinuationCallback,`callbackData`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_cancel_void(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_free_void(`handle`: Long,
+    ): Unit
+    external fun ffi_privcord_ffi_rust_future_complete_void(`handle`: Long,uniffi_out_err: Pointer, 
+    ): Unit
+
+        
+}
+
+private fun uniffiCheckContractApiVersion(lib: IntegrityCheckingUniffiLib) {
     // Get the bindings contract version from our ComponentInterface
-    val bindings_contract_version = 26
+    val bindings_contract_version = 33
     // Get the scaffolding contract version by calling the into the dylib
     val scaffolding_contract_version = lib.ffi_privcord_ffi_uniffi_contract_version()
     if (bindings_contract_version != scaffolding_contract_version) {
         throw RuntimeException("UniFFI contract version mismatch: try cleaning and rebuilding your project")
     }
 }
-
 @Suppress("UNUSED_PARAMETER")
-private fun uniffiCheckApiChecksums(lib: UniffiLib) {
-    if (lib.uniffi_privcord_ffi_checksum_func_background_plan() != 60086.toShort()) {
+private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
+    if ((lib.uniffi_privcord_ffi_checksum_func_background_plan() and 0xFFFF) != 14576) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_func_core_version() != 14917.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_func_core_version() and 0xFFFF) != 52344) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_func_import_legacy_android() != 37759.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_func_import_legacy_android() and 0xFFFF) != 31482) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_func_import_legacy_desktop() != 52917.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_func_import_legacy_desktop() and 0xFFFF) != 28724) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_func_self_test() != 39236.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_func_self_test() and 0xFFFF) != 52125) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_func_server_fingerprint() != 4302.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_func_server_fingerprint() and 0xFFFF) != 30029) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_func_server_verify_capabilities() != 21199.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_func_server_verify_capabilities() and 0xFFFF) != 3732) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_func_server_verify_proof() != 187.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_func_server_verify_proof() and 0xFFFF) != 6171) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_gametransportcallbacks_send_game_binary() != 42311.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_gametransportcallbacks_send_game_binary() and 0xFFFF) != 45742) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_legacydecryptor_decrypt_text() != 19749.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_legacydecryptor_decrypt_text() and 0xFFFF) != 50519) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_legacyfiles_file_bytes() != 24894.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_legacyfiles_file_bytes() and 0xFFFF) != 8271) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_notifiercallbacks_message_received() != 52898.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_notifiercallbacks_message_received() and 0xFFFF) != 51125) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_accept_invite() != 42739.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_accept_invite() and 0xFFFF) != 9359) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_accept_request() != 39056.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_accept_request() and 0xFFFF) != 50375) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_add_contact() != 51286.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_add_contact() and 0xFFFF) != 28185) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_add_group_member() != 42035.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_add_group_member() and 0xFFFF) != 34305) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_begin_file_upload() != 12127.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_begin_file_upload() and 0xFFFF) != 49352) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_ble_secret() != 10999.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_ble_secret() and 0xFFFF) != 47821) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_cancel_device_link() != 19478.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_cancel_device_link() and 0xFFFF) != 57629) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_cancel_device_removal() != 32243.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_cancel_device_removal() and 0xFFFF) != 37927) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_cancel_file_upload() != 25178.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_cancel_file_upload() and 0xFFFF) != 2369) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_cancel_scheduled() != 29662.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_cancel_scheduled() and 0xFFFF) != 23964) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_chat_tool() != 34803.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_chat_tool() and 0xFFFF) != 46790) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_chat_window() != 61463.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_chat_window() and 0xFFFF) != 2983) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_clear_answer() != 55739.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_clear_answer() and 0xFFFF) != 57421) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_close_game() != 33318.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_close_game() and 0xFFFF) != 10002) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_confirm_device_link() != 56402.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_confirm_device_link() and 0xFFFF) != 25917) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_create_group() != 11412.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_create_group() and 0xFFFF) != 2504) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_create_identity() != 18742.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_create_identity() and 0xFFFF) != 12691) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_create_invite() != 17170.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_create_invite() and 0xFFFF) != 41690) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_delete_message() != 55350.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_delete_message() and 0xFFFF) != 54259) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_diag_clear() != 21615.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_diag_clear() and 0xFFFF) != 16518) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_diag_export() != 23315.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_diag_export() and 0xFFFF) != 18450) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_diag_log() != 30295.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_diag_log() and 0xFFFF) != 56195) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_diag_status_json() != 27044.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_diag_status_json() and 0xFFFF) != 58313) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_diagnostics_json() != 2985.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_diagnostics_json() and 0xFFFF) != 26245) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_dismiss_legacy_group() != 40634.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_dismiss_legacy_group() and 0xFFFF) != 18306) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_dismiss_request() != 31153.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_dismiss_request() and 0xFFFF) != 59405) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_export_backup() != 46179.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_export_backup() and 0xFFFF) != 58792) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_finish_file_upload() != 42783.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_finish_file_upload() and 0xFFFF) != 5117) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_finish_group_file_upload() != 14618.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_finish_group_file_upload() and 0xFFFF) != 18388) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_frame_received() != 36264.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_frame_received() and 0xFFFF) != 33984) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_game_bytes_received() != 34924.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_game_bytes_received() and 0xFFFF) != 37492) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_game_channel() != 36052.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_game_channel() and 0xFFFF) != 25850) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_host_scanned_link() != 14647.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_host_scanned_link() and 0xFFFF) != 2142) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_import_backup() != 57407.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_import_backup() and 0xFFFF) != 598) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_insight() != 61281.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_insight() and 0xFFFF) != 221) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_join_channel() != 1805.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_join_channel() and 0xFFFF) != 8242) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_join_device_link() != 27528.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_join_device_link() and 0xFFFF) != 64694) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_lan_beacon() != 10643.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_lan_beacon() and 0xFFFF) != 11416) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_lan_beacon_seen() != 34601.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_lan_beacon_seen() and 0xFFFF) != 36179) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_last_wipe_report() != 42249.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_last_wipe_report() and 0xFFFF) != 24782) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_leave_channel() != 8979.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_leave_channel() and 0xFFFF) != 59003) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_leave_group() != 65470.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_leave_group() and 0xFFFF) != 970) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_link_down() != 49639.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_link_down() and 0xFFFF) != 50950) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_link_up() != 12869.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_link_up() and 0xFFFF) != 34130) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_load_file() != 9945.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_load_file() and 0xFFFF) != 1963) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_mark_conversation_read() != 53196.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_mark_conversation_read() and 0xFFFF) != 6500) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_mark_read() != 53077.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_mark_read() and 0xFFFF) != 8803) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_mesh_frame() != 42486.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_mesh_frame() and 0xFFFF) != 2283) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_mesh_hops_json() != 64390.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_mesh_hops_json() and 0xFFFF) != 45230) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_mesh_link_down() != 60840.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_mesh_link_down() and 0xFFFF) != 48926) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_mesh_link_up() != 17419.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_mesh_link_up() and 0xFFFF) != 5963) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_message_receipts_json() != 58819.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_message_receipts_json() and 0xFFFF) != 60335) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_messages_before() != 17750.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_messages_before() and 0xFFFF) != 23323) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_next_event() != 14644.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_next_event() and 0xFFFF) != 9923) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_open_game() != 49151.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_open_game() and 0xFFFF) != 25653) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_own_card() != 46869.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_own_card() and 0xFFFF) != 27115) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_prefs_json() != 39789.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_prefs_json() and 0xFFFF) != 20579) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_preview_invite() != 21260.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_preview_invite() and 0xFFFF) != 17798) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_quick_send_times_json() != 26771.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_quick_send_times_json() and 0xFFFF) != 22385) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_react() != 12546.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_react() and 0xFFFF) != 821) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_recover_identity() != 65257.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_recover_identity() and 0xFFFF) != 24994) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_recreate_legacy_group() != 55448.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_recreate_legacy_group() and 0xFFFF) != 23913) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_remove_contact() != 13126.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_remove_contact() and 0xFFFF) != 29387) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_remove_device_now() != 12271.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_remove_device_now() and 0xFFFF) != 28761) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_remove_group_member() != 4702.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_remove_group_member() and 0xFFFF) != 34192) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_rename_contact() != 45171.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_rename_contact() and 0xFFFF) != 37843) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_rename_group() != 8179.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_rename_group() and 0xFFFF) != 42394) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_repair_contact() != 35360.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_repair_contact() and 0xFFFF) != 42866) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_request_chat() != 33347.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_request_chat() and 0xFFFF) != 4421) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_request_device_removal() != 59975.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_request_device_removal() and 0xFFFF) != 13671) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_reset_dial_backoff() != 27923.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_reset_dial_backoff() and 0xFFFF) != 41924) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_retry_answer() != 39887.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_retry_answer() and 0xFFFF) != 54150) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_retry_message() != 1610.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_retry_message() and 0xFFFF) != 22573) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_save_file_path() != 13730.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_save_file_path() and 0xFFFF) != 13307) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_schedule_message() != 2140.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_schedule_message() and 0xFFFF) != 60823) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_search() != 51141.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_search() and 0xFFFF) != 61299) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_self_test_json() != 3589.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_self_test_json() and 0xFFFF) != 5903) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_channel_message() != 32740.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_channel_message() and 0xFFFF) != 18538) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_file() != 52032.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_file() and 0xFFFF) != 25362) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_file_path() != 60374.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_file_path() and 0xFFFF) != 37893) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_game() != 31500.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_game() and 0xFFFF) != 13829) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_group_file() != 47013.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_group_file() and 0xFFFF) != 25276) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_group_file_path() != 27912.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_group_file_path() and 0xFFFF) != 46841) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_group_message() != 844.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_group_message() and 0xFFFF) != 53585) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_message() != 34839.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_message() and 0xFFFF) != 49382) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_signal() != 24050.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_send_signal() and 0xFFFF) != 19931) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_accept_requests() != 25055.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_accept_requests() and 0xFFFF) != 20657) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_archived() != 42606.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_archived() and 0xFFFF) != 31128) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_background_policy() != 57177.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_background_policy() and 0xFFFF) != 15407) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_bulk_allowed() != 58938.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_bulk_allowed() and 0xFFFF) != 48683) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_checked() != 19308.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_checked() and 0xFFFF) != 7296) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_diag_enabled() != 35876.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_diag_enabled() and 0xFFFF) != 22032) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_display_name() != 298.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_display_name() and 0xFFFF) != 59742) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_game_transport() != 2502.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_game_transport() and 0xFFFF) != 28924) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_group_only() != 19562.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_group_only() and 0xFFFF) != 13207) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_link_path() != 30727.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_link_path() and 0xFFFF) != 45272) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_mute_until() != 11306.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_mute_until() and 0xFFFF) != 38159) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_muted() != 63712.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_muted() and 0xFFFF) != 20740) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_quiet_hours() != 11209.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_quiet_hours() and 0xFFFF) != 42383) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_secure_screen() != 64382.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_secure_screen() and 0xFFFF) != 7519) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_silent() != 63094.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_silent() and 0xFFFF) != 23748) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_store_forward() != 53043.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_store_forward() and 0xFFFF) != 51594) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_sync_media() != 39928.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_sync_media() and 0xFFFF) != 38629) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_utc_offset_minutes() != 43156.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_set_utc_offset_minutes() and 0xFFFF) != 32851) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_should_notify() != 39442.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_should_notify() and 0xFFFF) != 8709) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_shutdown() != 9417.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_shutdown() and 0xFFFF) != 18896) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_signal_blob() != 12620.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_signal_blob() and 0xFFFF) != 54876) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_snapshot() != 20760.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_snapshot() and 0xFFFF) != 3891) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_snapshot_recent() != 44688.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_snapshot_recent() and 0xFFFF) != 52185) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_start_device_link() != 15845.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_start_device_link() and 0xFFFF) != 40846) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_start_scan_link_offer() != 38969.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_start_scan_link_offer() and 0xFFFF) != 24586) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_stop_invite() != 37776.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_stop_invite() and 0xFFFF) != 13642) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_storage_by_chat_json() != 6766.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_storage_by_chat_json() and 0xFFFF) != 52549) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_submit_link_code() != 25758.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_submit_link_code() and 0xFFFF) != 47914) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_toggle_pin() != 23048.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_toggle_pin() and 0xFFFF) != 50440) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_wipe_conversation() != 9385.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_wipe_conversation() and 0xFFFF) != 46500) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_wipe_everything() != 19049.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_wipe_everything() and 0xFFFF) != 9000) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_privcordengine_write_file_upload() != 8287.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_privcordengine_write_file_upload() and 0xFFFF) != 28877) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_load_identity() != 55739.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_load_identity() and 0xFFFF) != 51147) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_save_identity() != 4219.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_save_identity() and 0xFFFF) != 632) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_delete_identity() != 54833.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_delete_identity() and 0xFFFF) != 54275) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_load_database_key() != 30018.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_load_database_key() and 0xFFFF) != 8285) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_save_database_key() != 46720.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_securestorecallbacks_save_database_key() and 0xFFFF) != 50463) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_next_tick_at() != 43802.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_next_tick_at() and 0xFFFF) != 31255) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_open_links() != 3450.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_open_links() and 0xFFFF) != 44133) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_put() != 63020.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_put() and 0xFFFF) != 43949) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_remove() != 50649.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_remove() and 0xFFFF) != 31326) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_alive() != 30695.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_alive() and 0xFFFF) != 34245) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_closed() != 39135.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_closed() and 0xFFFF) != 42255) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_message() != 56642.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_message() and 0xFFFF) != 3049) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_opened() != 30238.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_opened() and 0xFFFF) != 47888) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_refused() != 20834.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_socket_refused() and 0xFFFF) != 36482) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_status() != 2947.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_status() and 0xFFFF) != 33175) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_stop() != 65367.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_stop() and 0xFFFF) != 56634) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_subscribe() != 46063.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_subscribe() and 0xFFFF) != 59097) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_suspect_all() != 54673.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_suspect_all() and 0xFFFF) != 39683) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_tick() != 40226.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_tick() and 0xFFFF) != 16319) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_signalingclient_unsubscribe() != 4923.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_signalingclient_unsubscribe() and 0xFFFF) != 10580) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_send() != 17330.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_send() and 0xFFFF) != 34991) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_send_raw() != 54395.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_send_raw() and 0xFFFF) != 25592) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_close() != 57316.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_close() and 0xFFFF) != 6000) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_available() != 43599.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_available() and 0xFFFF) != 37886) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_subscribe() != 59595.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_subscribe() and 0xFFFF) != 8601) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_unsubscribe() != 5106.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_unsubscribe() and 0xFFFF) != 48443) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_put() != 42555.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_put() and 0xFFFF) != 37387) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_constructor_privcordengine_start() != 20200.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_constructor_privcordengine_start() and 0xFFFF) != 62767) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_privcord_ffi_checksum_constructor_signalingclient_new() != 60008.toShort()) {
+    if ((lib.uniffi_privcord_ffi_checksum_constructor_signalingclient_new() and 0xFFFF) != 15695) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+}
+
+/**
+ * @suppress
+ */
+public fun uniffiEnsureInitialized() {
+    // Call arbitrary methods on IntegrityCheckingUniffiLib and UniffiLib to ensure that
+    // their init blocks run. This ensures initialization across crates works as expected.
+    IntegrityCheckingUniffiLib.ensureInitialized()
+    UniffiLib.ensureInitialized()
 }
 
 // Async support
@@ -2556,8 +2257,33 @@ interface Disposable {
     fun destroy()
     companion object {
         fun destroy(vararg args: Any?) {
-            args.filterIsInstance<Disposable>()
-                .forEach(Disposable::destroy)
+            for (arg in args) {
+                when (arg) {
+                    is Disposable -> arg.destroy()
+                    is ArrayList<*> -> {
+                        for (idx in arg.indices) {
+                            val element = arg[idx]
+                            if (element is Disposable) {
+                                element.destroy()
+                            }
+                        }
+                    }
+                    is Map<*, *> -> {
+                        for (element in arg.values) {
+                            if (element is Disposable) {
+                                element.destroy()
+                            }
+                        }
+                    }
+                    is Iterable<*> -> {
+                        for (element in arg) {
+                            if (element is Disposable) {
+                                element.destroy()
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -2578,17 +2304,127 @@ inline fun <T : Disposable?, R> T.use(block: (T) -> R) =
     }
 
 /** 
+ * Placeholder object used to signal that we're constructing an interface with a FFI handle.
+ *
+ * This is the first argument for interface constructors that input a raw handle. It exists is that
+ * so we can avoid signature conflicts when an interface has a regular constructor than inputs a
+ * Long.
+ *
+ * @suppress
+ * */
+object UniffiWithHandle
+
+/** 
  * Used to instantiate an interface without an actual pointer, for fakes in tests, mostly.
  *
  * @suppress
  * */
-object NoPointer
+object NoHandle// Magic number for the Rust proxy to call using the same mechanism as every other method,
+// to free the callback once it's dropped by Rust.
+internal const val IDX_CALLBACK_FREE = 0
+// Callback return codes
+internal const val UNIFFI_CALLBACK_SUCCESS = 0
+internal const val UNIFFI_CALLBACK_ERROR = 1
+internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
+
+/**
+ * @suppress
+ */
+public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
+    internal val handleMap = UniffiHandleMap<CallbackInterface>()
+
+    internal fun drop(handle: Long) {
+        handleMap.remove(handle)
+    }
+
+    override fun lift(value: Long): CallbackInterface {
+        return handleMap.get(value)
+    }
+
+    override fun read(buf: ByteBuffer) = lift(buf.getLong())
+
+    override fun lower(value: CallbackInterface) = handleMap.insert(value)
+
+    override fun allocationSize(value: CallbackInterface) = 8UL
+
+    override fun write(value: CallbackInterface, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+/**
+ * The cleaner interface for Object finalization code to run.
+ * This is the entry point to any implementation that we're using.
+ *
+ * The cleaner registers objects and returns cleanables, so now we are
+ * defining a `UniffiCleaner` with a `UniffiClenaer.Cleanable` to abstract the
+ * different implmentations available at compile time.
+ *
+ * @suppress
+ */
+interface UniffiCleaner {
+    interface Cleanable {
+        fun clean()
+    }
+
+    fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable
+
+    companion object
+}
+
+// The fallback Jna cleaner, which is available for both Android, and the JVM.
+private class UniffiJnaCleaner : UniffiCleaner {
+    private val cleaner = com.sun.jna.internal.Cleaner.getCleaner()
+
+    override fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable =
+        UniffiJnaCleanable(cleaner.register(value, cleanUpTask))
+}
+
+private class UniffiJnaCleanable(
+    private val cleanable: com.sun.jna.internal.Cleaner.Cleanable,
+) : UniffiCleaner.Cleanable {
+    override fun clean() = cleanable.clean()
+}
+
+
+// We decide at uniffi binding generation time whether we were
+// using Android or not.
+// There are further runtime checks to chose the correct implementation
+// of the cleaner.
+private fun UniffiCleaner.Companion.create(): UniffiCleaner =
+    try {
+        // For safety's sake: if the library hasn't been run in android_cleaner = true
+        // mode, but is being run on Android, then we still need to think about
+        // Android API versions.
+        // So we check if java.lang.ref.Cleaner is there, and use that…
+        java.lang.Class.forName("java.lang.ref.Cleaner")
+        JavaLangRefCleaner()
+    } catch (e: ClassNotFoundException) {
+        // … otherwise, fallback to the JNA cleaner.
+        UniffiJnaCleaner()
+    }
+
+private class JavaLangRefCleaner : UniffiCleaner {
+    val cleaner = java.lang.ref.Cleaner.create()
+
+    override fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable =
+        JavaLangRefCleanable(cleaner.register(value, cleanUpTask))
+}
+
+private class JavaLangRefCleanable(
+    val cleanable: java.lang.ref.Cleaner.Cleanable
+) : UniffiCleaner.Cleanable {
+    override fun clean() = cleanable.clean()
+}
 
 /**
  * @suppress
  */
 public object FfiConverterUByte: FfiConverter<UByte, Byte> {
     override fun lift(value: Byte): UByte {
+        return value.toUByte()
+    }
+
+    fun lift(value: Int): UByte {
         return value.toUByte()
     }
 
@@ -2612,6 +2448,10 @@ public object FfiConverterUByte: FfiConverter<UByte, Byte> {
  */
 public object FfiConverterUShort: FfiConverter<UShort, Short> {
     override fun lift(value: Short): UShort {
+        return value.toUShort()
+    }
+
+    fun lift(value: Int): UShort {
         return value.toUShort()
     }
 
@@ -2822,21 +2662,18 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
 }
 
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -2861,13 +2698,13 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -2921,69 +2758,6 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
 
 
 /**
- * The cleaner interface for Object finalization code to run.
- * This is the entry point to any implementation that we're using.
- *
- * The cleaner registers objects and returns cleanables, so now we are
- * defining a `UniffiCleaner` with a `UniffiClenaer.Cleanable` to abstract the
- * different implmentations available at compile time.
- *
- * @suppress
- */
-interface UniffiCleaner {
-    interface Cleanable {
-        fun clean()
-    }
-
-    fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable
-
-    companion object
-}
-
-// The fallback Jna cleaner, which is available for both Android, and the JVM.
-private class UniffiJnaCleaner : UniffiCleaner {
-    private val cleaner = com.sun.jna.internal.Cleaner.getCleaner()
-
-    override fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable =
-        UniffiJnaCleanable(cleaner.register(value, cleanUpTask))
-}
-
-private class UniffiJnaCleanable(
-    private val cleanable: com.sun.jna.internal.Cleaner.Cleanable,
-) : UniffiCleaner.Cleanable {
-    override fun clean() = cleanable.clean()
-}
-
-// We decide at uniffi binding generation time whether we were
-// using Android or not.
-// There are further runtime checks to chose the correct implementation
-// of the cleaner.
-private fun UniffiCleaner.Companion.create(): UniffiCleaner =
-    try {
-        // For safety's sake: if the library hasn't been run in android_cleaner = true
-        // mode, but is being run on Android, then we still need to think about
-        // Android API versions.
-        // So we check if java.lang.ref.Cleaner is there, and use that…
-        java.lang.Class.forName("java.lang.ref.Cleaner")
-        JavaLangRefCleaner()
-    } catch (e: ClassNotFoundException) {
-        // … otherwise, fallback to the JNA cleaner.
-        UniffiJnaCleaner()
-    }
-
-private class JavaLangRefCleaner : UniffiCleaner {
-    val cleaner = java.lang.ref.Cleaner.create()
-
-    override fun register(value: Any, cleanUpTask: Runnable): UniffiCleaner.Cleanable =
-        JavaLangRefCleanable(cleaner.register(value, cleanUpTask))
-}
-
-private class JavaLangRefCleanable(
-    val cleanable: java.lang.ref.Cleaner.Cleanable
-) : UniffiCleaner.Cleanable {
-    override fun clean() = cleanable.clean()
-}
-/**
  * Sends one binary game frame (linked play) over a peer's game channel:
  * `reliable` selects the ordered channel, otherwise the unordered one.
  * Returns false only when the frame could not be taken at all (no such
@@ -3006,29 +2780,41 @@ public interface GameTransportCallbacks {
  * channel buffer is already full of stale snapshots) still returns true,
  * so the engine does not mistake a drop for a dead link.
  */
-open class GameTransportCallbacksImpl: Disposable, AutoCloseable, GameTransportCallbacks {
+open class GameTransportCallbacksImpl: Disposable, AutoCloseable, GameTransportCallbacks
+{
 
-    constructor(pointer: Pointer) {
-        this.pointer = pointer
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
     }
 
     /**
+     * @suppress
+     *
      * This constructor can be used to instantiate a fake object. Only used for tests. Any
      * attempt to actually use an object constructed this way will fail as there is no
      * connected Rust object.
      */
     @Suppress("UNUSED_PARAMETER")
-    constructor(noPointer: NoPointer) {
-        this.pointer = null
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
     }
 
-    protected val pointer: Pointer?
-    protected val cleanable: UniffiCleaner.Cleanable
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
 
     private val wasDestroyed = AtomicBoolean(false)
     private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
     override fun destroy() {
         // Only allow a single call to this method.
@@ -3036,7 +2822,7 @@ open class GameTransportCallbacksImpl: Disposable, AutoCloseable, GameTransportC
         if (this.wasDestroyed.compareAndSet(false, true)) {
             // This decrement always matches the initial count of 1 given at creation time.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
@@ -3046,7 +2832,7 @@ open class GameTransportCallbacksImpl: Disposable, AutoCloseable, GameTransportC
         this.destroy()
     }
 
-    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
         // Check and increment the call counter, to keep the object alive.
         // This needs a compare-and-set retry loop in case of concurrent updates.
         do {
@@ -3058,41 +2844,58 @@ open class GameTransportCallbacksImpl: Disposable, AutoCloseable, GameTransportC
                 throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
             }
         } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the pointer being freed concurrently.
+        // Now we can safely do the method call without the handle being freed concurrently.
         try {
-            return block(this.uniffiClonePointer())
+            return block(this.uniffiCloneHandle())
         } finally {
             // This decrement always matches the increment we performed above.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
 
     // Use a static inner class instead of a closure so as not to accidentally
     // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
         override fun run() {
-            pointer?.let { ptr ->
-                uniffiRustCall { status ->
-                    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_free_gametransportcallbacks(ptr, status)
-                }
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_privcord_ffi_fn_free_gametransportcallbacks(handle, status)
             }
         }
     }
 
-    fun uniffiClonePointer(): Pointer {
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
         return uniffiRustCall() { status ->
-            UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_clone_gametransportcallbacks(pointer!!, status)
+            UniffiLib.uniffi_privcord_ffi_fn_clone_gametransportcallbacks(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
     override fun `sendGameBinary`(`peer`: kotlin.String, `reliable`: kotlin.Boolean, `bytes`: kotlin.ByteArray): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_gametransportcallbacks_send_game_binary(
-        it, FfiConverterString.lower(`peer`),FfiConverterBoolean.lower(`reliable`),FfiConverterByteArray.lower(`bytes`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_gametransportcallbacks_send_game_binary(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterBoolean.lower(`reliable`),
+        FfiConverterByteArray.lower(`bytes`),_status)
 }
     }
     )
@@ -3102,42 +2905,18 @@ open class GameTransportCallbacksImpl: Disposable, AutoCloseable, GameTransportC
     
 
     
+
+
     
+    
+    /**
+     * @suppress
+     */
     companion object
     
 }
-// Magic number for the Rust proxy to call using the same mechanism as every other method,
-// to free the callback once it's dropped by Rust.
-internal const val IDX_CALLBACK_FREE = 0
-// Callback return codes
-internal const val UNIFFI_CALLBACK_SUCCESS = 0
-internal const val UNIFFI_CALLBACK_ERROR = 1
-internal const val UNIFFI_CALLBACK_UNEXPECTED_ERROR = 2
 
-/**
- * @suppress
- */
-public abstract class FfiConverterCallbackInterface<CallbackInterface: Any>: FfiConverter<CallbackInterface, Long> {
-    internal val handleMap = UniffiHandleMap<CallbackInterface>()
 
-    internal fun drop(handle: Long) {
-        handleMap.remove(handle)
-    }
-
-    override fun lift(value: Long): CallbackInterface {
-        return handleMap.get(value)
-    }
-
-    override fun read(buf: ByteBuffer) = lift(buf.getLong())
-
-    override fun lower(value: CallbackInterface) = handleMap.insert(value)
-
-    override fun allocationSize(value: CallbackInterface) = 8UL
-
-    override fun write(value: CallbackInterface, buf: ByteBuffer) {
-        buf.putLong(lower(value))
-    }
-}
 
 // Put the implementation in an object so we don't pollute the top-level namespace
 internal object uniffiCallbackInterfaceGameTransportCallbacks {
@@ -3162,9 +2941,16 @@ internal object uniffiCallbackInterfaceGameTransportCallbacks {
         }
     }
 
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeGameTransportCallbacks.handleMap.clone(handle)
+        }
+    }
+
     internal var vtable = UniffiVTableCallbackInterfaceGameTransportCallbacks.UniffiByValue(
-        `sendGameBinary`,
         uniffiFree,
+        uniffiClone,
+        `sendGameBinary`,
     )
 
     // Registers the foreign callback with the Rust side.
@@ -3177,48 +2963,54 @@ internal object uniffiCallbackInterfaceGameTransportCallbacks {
 /**
  * @suppress
  */
-public object FfiConverterTypeGameTransportCallbacks: FfiConverter<GameTransportCallbacks, Pointer> {
+public object FfiConverterTypeGameTransportCallbacks: FfiConverter<GameTransportCallbacks, Long> {
     internal val handleMap = UniffiHandleMap<GameTransportCallbacks>()
 
-    override fun lower(value: GameTransportCallbacks): Pointer {
-        return Pointer(handleMap.insert(value))
+    override fun lower(value: GameTransportCallbacks): Long {
+        if (value is GameTransportCallbacksImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
     }
 
-    override fun lift(value: Pointer): GameTransportCallbacks {
-        return GameTransportCallbacksImpl(value)
+    override fun lift(value: Long): GameTransportCallbacks {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return GameTransportCallbacksImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
     }
 
     override fun read(buf: ByteBuffer): GameTransportCallbacks {
-        // The Rust code always writes pointers as 8 bytes, and will
-        // fail to compile if they don't fit.
-        return lift(Pointer(buf.getLong()))
+        return lift(buf.getLong())
     }
 
     override fun allocationSize(value: GameTransportCallbacks) = 8UL
 
     override fun write(value: GameTransportCallbacks, buf: ByteBuffer) {
-        // The Rust code always expects pointers written as 8 bytes,
-        // and will fail to compile if they don't fit.
-        buf.putLong(Pointer.nativeValue(lower(value)))
+        buf.putLong(lower(value))
     }
 }
 
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -3243,13 +3035,13 @@ public object FfiConverterTypeGameTransportCallbacks: FfiConverter<GameTransport
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -3317,29 +3109,41 @@ public interface LegacyDecryptor {
  * Asks the platform to decrypt what the old app stored. On Android this calls the Keystore, whose key never leaves
  * the device. Returns the plain text, or nothing if it cannot be decrypted.
  */
-open class LegacyDecryptorImpl: Disposable, AutoCloseable, LegacyDecryptor {
+open class LegacyDecryptorImpl: Disposable, AutoCloseable, LegacyDecryptor
+{
 
-    constructor(pointer: Pointer) {
-        this.pointer = pointer
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
     }
 
     /**
+     * @suppress
+     *
      * This constructor can be used to instantiate a fake object. Only used for tests. Any
      * attempt to actually use an object constructed this way will fail as there is no
      * connected Rust object.
      */
     @Suppress("UNUSED_PARAMETER")
-    constructor(noPointer: NoPointer) {
-        this.pointer = null
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
     }
 
-    protected val pointer: Pointer?
-    protected val cleanable: UniffiCleaner.Cleanable
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
 
     private val wasDestroyed = AtomicBoolean(false)
     private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
     override fun destroy() {
         // Only allow a single call to this method.
@@ -3347,7 +3151,7 @@ open class LegacyDecryptorImpl: Disposable, AutoCloseable, LegacyDecryptor {
         if (this.wasDestroyed.compareAndSet(false, true)) {
             // This decrement always matches the initial count of 1 given at creation time.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
@@ -3357,7 +3161,7 @@ open class LegacyDecryptorImpl: Disposable, AutoCloseable, LegacyDecryptor {
         this.destroy()
     }
 
-    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
         // Check and increment the call counter, to keep the object alive.
         // This needs a compare-and-set retry loop in case of concurrent updates.
         do {
@@ -3369,41 +3173,56 @@ open class LegacyDecryptorImpl: Disposable, AutoCloseable, LegacyDecryptor {
                 throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
             }
         } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the pointer being freed concurrently.
+        // Now we can safely do the method call without the handle being freed concurrently.
         try {
-            return block(this.uniffiClonePointer())
+            return block(this.uniffiCloneHandle())
         } finally {
             // This decrement always matches the increment we performed above.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
 
     // Use a static inner class instead of a closure so as not to accidentally
     // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
         override fun run() {
-            pointer?.let { ptr ->
-                uniffiRustCall { status ->
-                    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_free_legacydecryptor(ptr, status)
-                }
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_privcord_ffi_fn_free_legacydecryptor(handle, status)
             }
         }
     }
 
-    fun uniffiClonePointer(): Pointer {
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
         return uniffiRustCall() { status ->
-            UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_clone_legacydecryptor(pointer!!, status)
+            UniffiLib.uniffi_privcord_ffi_fn_clone_legacydecryptor(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
     override fun `decryptText`(`payload`: kotlin.String): kotlin.String? {
             return FfiConverterOptionalString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_legacydecryptor_decrypt_text(
-        it, FfiConverterString.lower(`payload`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_legacydecryptor_decrypt_text(
+        it,
+        
+        FfiConverterString.lower(`payload`),_status)
 }
     }
     )
@@ -3413,10 +3232,17 @@ open class LegacyDecryptorImpl: Disposable, AutoCloseable, LegacyDecryptor {
     
 
     
+
+
     
+    
+    /**
+     * @suppress
+     */
     companion object
     
 }
+
 
 
 // Put the implementation in an object so we don't pollute the top-level namespace
@@ -3440,9 +3266,16 @@ internal object uniffiCallbackInterfaceLegacyDecryptor {
         }
     }
 
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeLegacyDecryptor.handleMap.clone(handle)
+        }
+    }
+
     internal var vtable = UniffiVTableCallbackInterfaceLegacyDecryptor.UniffiByValue(
-        `decryptText`,
         uniffiFree,
+        uniffiClone,
+        `decryptText`,
     )
 
     // Registers the foreign callback with the Rust side.
@@ -3455,48 +3288,54 @@ internal object uniffiCallbackInterfaceLegacyDecryptor {
 /**
  * @suppress
  */
-public object FfiConverterTypeLegacyDecryptor: FfiConverter<LegacyDecryptor, Pointer> {
+public object FfiConverterTypeLegacyDecryptor: FfiConverter<LegacyDecryptor, Long> {
     internal val handleMap = UniffiHandleMap<LegacyDecryptor>()
 
-    override fun lower(value: LegacyDecryptor): Pointer {
-        return Pointer(handleMap.insert(value))
+    override fun lower(value: LegacyDecryptor): Long {
+        if (value is LegacyDecryptorImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
     }
 
-    override fun lift(value: Pointer): LegacyDecryptor {
-        return LegacyDecryptorImpl(value)
+    override fun lift(value: Long): LegacyDecryptor {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return LegacyDecryptorImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
     }
 
     override fun read(buf: ByteBuffer): LegacyDecryptor {
-        // The Rust code always writes pointers as 8 bytes, and will
-        // fail to compile if they don't fit.
-        return lift(Pointer(buf.getLong()))
+        return lift(buf.getLong())
     }
 
     override fun allocationSize(value: LegacyDecryptor) = 8UL
 
     override fun write(value: LegacyDecryptor, buf: ByteBuffer) {
-        // The Rust code always expects pointers written as 8 bytes,
-        // and will fail to compile if they don't fit.
-        buf.putLong(Pointer.nativeValue(lower(value)))
+        buf.putLong(lower(value))
     }
 }
 
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -3521,13 +3360,13 @@ public object FfiConverterTypeLegacyDecryptor: FfiConverter<LegacyDecryptor, Poi
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -3593,29 +3432,41 @@ public interface LegacyFiles {
 /**
  * The plain bytes of a file the old app kept outside its message table.
  */
-open class LegacyFilesImpl: Disposable, AutoCloseable, LegacyFiles {
+open class LegacyFilesImpl: Disposable, AutoCloseable, LegacyFiles
+{
 
-    constructor(pointer: Pointer) {
-        this.pointer = pointer
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
     }
 
     /**
+     * @suppress
+     *
      * This constructor can be used to instantiate a fake object. Only used for tests. Any
      * attempt to actually use an object constructed this way will fail as there is no
      * connected Rust object.
      */
     @Suppress("UNUSED_PARAMETER")
-    constructor(noPointer: NoPointer) {
-        this.pointer = null
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
     }
 
-    protected val pointer: Pointer?
-    protected val cleanable: UniffiCleaner.Cleanable
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
 
     private val wasDestroyed = AtomicBoolean(false)
     private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
     override fun destroy() {
         // Only allow a single call to this method.
@@ -3623,7 +3474,7 @@ open class LegacyFilesImpl: Disposable, AutoCloseable, LegacyFiles {
         if (this.wasDestroyed.compareAndSet(false, true)) {
             // This decrement always matches the initial count of 1 given at creation time.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
@@ -3633,7 +3484,7 @@ open class LegacyFilesImpl: Disposable, AutoCloseable, LegacyFiles {
         this.destroy()
     }
 
-    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
         // Check and increment the call counter, to keep the object alive.
         // This needs a compare-and-set retry loop in case of concurrent updates.
         do {
@@ -3645,41 +3496,56 @@ open class LegacyFilesImpl: Disposable, AutoCloseable, LegacyFiles {
                 throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
             }
         } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the pointer being freed concurrently.
+        // Now we can safely do the method call without the handle being freed concurrently.
         try {
-            return block(this.uniffiClonePointer())
+            return block(this.uniffiCloneHandle())
         } finally {
             // This decrement always matches the increment we performed above.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
 
     // Use a static inner class instead of a closure so as not to accidentally
     // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
         override fun run() {
-            pointer?.let { ptr ->
-                uniffiRustCall { status ->
-                    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_free_legacyfiles(ptr, status)
-                }
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_privcord_ffi_fn_free_legacyfiles(handle, status)
             }
         }
     }
 
-    fun uniffiClonePointer(): Pointer {
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
         return uniffiRustCall() { status ->
-            UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_clone_legacyfiles(pointer!!, status)
+            UniffiLib.uniffi_privcord_ffi_fn_clone_legacyfiles(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
     override fun `fileBytes`(`messageId`: kotlin.String): kotlin.ByteArray? {
             return FfiConverterOptionalByteArray.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_legacyfiles_file_bytes(
-        it, FfiConverterString.lower(`messageId`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_legacyfiles_file_bytes(
+        it,
+        
+        FfiConverterString.lower(`messageId`),_status)
 }
     }
     )
@@ -3689,10 +3555,17 @@ open class LegacyFilesImpl: Disposable, AutoCloseable, LegacyFiles {
     
 
     
+
+
     
+    
+    /**
+     * @suppress
+     */
     companion object
     
 }
+
 
 
 // Put the implementation in an object so we don't pollute the top-level namespace
@@ -3716,9 +3589,16 @@ internal object uniffiCallbackInterfaceLegacyFiles {
         }
     }
 
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeLegacyFiles.handleMap.clone(handle)
+        }
+    }
+
     internal var vtable = UniffiVTableCallbackInterfaceLegacyFiles.UniffiByValue(
-        `fileBytes`,
         uniffiFree,
+        uniffiClone,
+        `fileBytes`,
     )
 
     // Registers the foreign callback with the Rust side.
@@ -3731,48 +3611,54 @@ internal object uniffiCallbackInterfaceLegacyFiles {
 /**
  * @suppress
  */
-public object FfiConverterTypeLegacyFiles: FfiConverter<LegacyFiles, Pointer> {
+public object FfiConverterTypeLegacyFiles: FfiConverter<LegacyFiles, Long> {
     internal val handleMap = UniffiHandleMap<LegacyFiles>()
 
-    override fun lower(value: LegacyFiles): Pointer {
-        return Pointer(handleMap.insert(value))
+    override fun lower(value: LegacyFiles): Long {
+        if (value is LegacyFilesImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
     }
 
-    override fun lift(value: Pointer): LegacyFiles {
-        return LegacyFilesImpl(value)
+    override fun lift(value: Long): LegacyFiles {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return LegacyFilesImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
     }
 
     override fun read(buf: ByteBuffer): LegacyFiles {
-        // The Rust code always writes pointers as 8 bytes, and will
-        // fail to compile if they don't fit.
-        return lift(Pointer(buf.getLong()))
+        return lift(buf.getLong())
     }
 
     override fun allocationSize(value: LegacyFiles) = 8UL
 
     override fun write(value: LegacyFiles, buf: ByteBuffer) {
-        // The Rust code always expects pointers written as 8 bytes,
-        // and will fail to compile if they don't fit.
-        buf.putLong(Pointer.nativeValue(lower(value)))
+        buf.putLong(lower(value))
     }
 }
 
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -3797,13 +3683,13 @@ public object FfiConverterTypeLegacyFiles: FfiConverter<LegacyFiles, Pointer> {
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -3863,29 +3749,41 @@ public interface NotifierCallbacks {
     companion object
 }
 
-open class NotifierCallbacksImpl: Disposable, AutoCloseable, NotifierCallbacks {
+open class NotifierCallbacksImpl: Disposable, AutoCloseable, NotifierCallbacks
+{
 
-    constructor(pointer: Pointer) {
-        this.pointer = pointer
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
     }
 
     /**
+     * @suppress
+     *
      * This constructor can be used to instantiate a fake object. Only used for tests. Any
      * attempt to actually use an object constructed this way will fail as there is no
      * connected Rust object.
      */
     @Suppress("UNUSED_PARAMETER")
-    constructor(noPointer: NoPointer) {
-        this.pointer = null
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
     }
 
-    protected val pointer: Pointer?
-    protected val cleanable: UniffiCleaner.Cleanable
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
 
     private val wasDestroyed = AtomicBoolean(false)
     private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
     override fun destroy() {
         // Only allow a single call to this method.
@@ -3893,7 +3791,7 @@ open class NotifierCallbacksImpl: Disposable, AutoCloseable, NotifierCallbacks {
         if (this.wasDestroyed.compareAndSet(false, true)) {
             // This decrement always matches the initial count of 1 given at creation time.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
@@ -3903,7 +3801,7 @@ open class NotifierCallbacksImpl: Disposable, AutoCloseable, NotifierCallbacks {
         this.destroy()
     }
 
-    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
         // Check and increment the call counter, to keep the object alive.
         // This needs a compare-and-set retry loop in case of concurrent updates.
         do {
@@ -3915,41 +3813,59 @@ open class NotifierCallbacksImpl: Disposable, AutoCloseable, NotifierCallbacks {
                 throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
             }
         } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the pointer being freed concurrently.
+        // Now we can safely do the method call without the handle being freed concurrently.
         try {
-            return block(this.uniffiClonePointer())
+            return block(this.uniffiCloneHandle())
         } finally {
             // This decrement always matches the increment we performed above.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
 
     // Use a static inner class instead of a closure so as not to accidentally
     // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
         override fun run() {
-            pointer?.let { ptr ->
-                uniffiRustCall { status ->
-                    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_free_notifiercallbacks(ptr, status)
-                }
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_privcord_ffi_fn_free_notifiercallbacks(handle, status)
             }
         }
     }
 
-    fun uniffiClonePointer(): Pointer {
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
         return uniffiRustCall() { status ->
-            UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_clone_notifiercallbacks(pointer!!, status)
+            UniffiLib.uniffi_privcord_ffi_fn_clone_notifiercallbacks(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
     override fun `messageReceived`(`conversation`: kotlin.String, `sender`: kotlin.String, `preview`: kotlin.String, `silent`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_notifiercallbacks_message_received(
-        it, FfiConverterString.lower(`conversation`),FfiConverterString.lower(`sender`),FfiConverterString.lower(`preview`),FfiConverterBoolean.lower(`silent`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_notifiercallbacks_message_received(
+        it,
+        
+        FfiConverterString.lower(`conversation`),
+        FfiConverterString.lower(`sender`),
+        FfiConverterString.lower(`preview`),
+        FfiConverterBoolean.lower(`silent`),_status)
 }
     }
     
@@ -3958,10 +3874,17 @@ open class NotifierCallbacksImpl: Disposable, AutoCloseable, NotifierCallbacks {
     
 
     
+
+
     
+    
+    /**
+     * @suppress
+     */
     companion object
     
 }
+
 
 
 // Put the implementation in an object so we don't pollute the top-level namespace
@@ -3988,9 +3911,16 @@ internal object uniffiCallbackInterfaceNotifierCallbacks {
         }
     }
 
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeNotifierCallbacks.handleMap.clone(handle)
+        }
+    }
+
     internal var vtable = UniffiVTableCallbackInterfaceNotifierCallbacks.UniffiByValue(
-        `messageReceived`,
         uniffiFree,
+        uniffiClone,
+        `messageReceived`,
     )
 
     // Registers the foreign callback with the Rust side.
@@ -4003,48 +3933,54 @@ internal object uniffiCallbackInterfaceNotifierCallbacks {
 /**
  * @suppress
  */
-public object FfiConverterTypeNotifierCallbacks: FfiConverter<NotifierCallbacks, Pointer> {
+public object FfiConverterTypeNotifierCallbacks: FfiConverter<NotifierCallbacks, Long> {
     internal val handleMap = UniffiHandleMap<NotifierCallbacks>()
 
-    override fun lower(value: NotifierCallbacks): Pointer {
-        return Pointer(handleMap.insert(value))
+    override fun lower(value: NotifierCallbacks): Long {
+        if (value is NotifierCallbacksImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
     }
 
-    override fun lift(value: Pointer): NotifierCallbacks {
-        return NotifierCallbacksImpl(value)
+    override fun lift(value: Long): NotifierCallbacks {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return NotifierCallbacksImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
     }
 
     override fun read(buf: ByteBuffer): NotifierCallbacks {
-        // The Rust code always writes pointers as 8 bytes, and will
-        // fail to compile if they don't fit.
-        return lift(Pointer(buf.getLong()))
+        return lift(buf.getLong())
     }
 
     override fun allocationSize(value: NotifierCallbacks) = 8UL
 
     override fun write(value: NotifierCallbacks, buf: ByteBuffer) {
-        // The Rust code always expects pointers written as 8 bytes,
-        // and will fail to compile if they don't fit.
-        buf.putLong(Pointer.nativeValue(lower(value)))
+        buf.putLong(lower(value))
     }
 }
 
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -4069,13 +4005,13 @@ public object FfiConverterTypeNotifierCallbacks: FfiConverter<NotifierCallbacks,
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -4688,29 +4624,41 @@ public interface PrivcordEngineInterface {
 /**
  * A running PrivCord engine.
  */
-open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
+open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface
+{
 
-    constructor(pointer: Pointer) {
-        this.pointer = pointer
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
     }
 
     /**
+     * @suppress
+     *
      * This constructor can be used to instantiate a fake object. Only used for tests. Any
      * attempt to actually use an object constructed this way will fail as there is no
      * connected Rust object.
      */
     @Suppress("UNUSED_PARAMETER")
-    constructor(noPointer: NoPointer) {
-        this.pointer = null
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
     }
 
-    protected val pointer: Pointer?
-    protected val cleanable: UniffiCleaner.Cleanable
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
 
     private val wasDestroyed = AtomicBoolean(false)
     private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
     override fun destroy() {
         // Only allow a single call to this method.
@@ -4718,7 +4666,7 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
         if (this.wasDestroyed.compareAndSet(false, true)) {
             // This decrement always matches the initial count of 1 given at creation time.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
@@ -4728,7 +4676,7 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
         this.destroy()
     }
 
-    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
         // Check and increment the call counter, to keep the object alive.
         // This needs a compare-and-set retry loop in case of concurrent updates.
         do {
@@ -4740,32 +4688,45 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
                 throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
             }
         } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the pointer being freed concurrently.
+        // Now we can safely do the method call without the handle being freed concurrently.
         try {
-            return block(this.uniffiClonePointer())
+            return block(this.uniffiCloneHandle())
         } finally {
             // This decrement always matches the increment we performed above.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
 
     // Use a static inner class instead of a closure so as not to accidentally
     // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
         override fun run() {
-            pointer?.let { ptr ->
-                uniffiRustCall { status ->
-                    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_free_privcordengine(ptr, status)
-                }
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_privcord_ffi_fn_free_privcordengine(handle, status)
             }
         }
     }
 
-    fun uniffiClonePointer(): Pointer {
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
         return uniffiRustCall() { status ->
-            UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_clone_privcordengine(pointer!!, status)
+            UniffiLib.uniffi_privcord_ffi_fn_clone_privcordengine(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
@@ -4775,10 +4736,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `acceptInvite`(`text`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_accept_invite(
-        it, FfiConverterString.lower(`text`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_accept_invite(
+        it,
+        
+        FfiConverterString.lower(`text`),_status)
 }
     }
     )
@@ -4788,10 +4751,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `acceptRequest`(`uid`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_accept_request(
-        it, FfiConverterString.lower(`uid`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_accept_request(
+        it,
+        
+        FfiConverterString.lower(`uid`),_status)
 }
     }
     )
@@ -4804,10 +4769,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `addContact`(`card`: kotlin.String, `verified`: kotlin.Boolean): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_add_contact(
-        it, FfiConverterString.lower(`card`),FfiConverterBoolean.lower(`verified`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_add_contact(
+        it,
+        
+        FfiConverterString.lower(`card`),
+        FfiConverterBoolean.lower(`verified`),_status)
 }
     }
     )
@@ -4817,10 +4785,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `addGroupMember`(`group`: kotlin.String, `uid`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_add_group_member(
-        it, FfiConverterString.lower(`group`),FfiConverterString.lower(`uid`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_add_group_member(
+        it,
+        
+        FfiConverterString.lower(`group`),
+        FfiConverterString.lower(`uid`),_status)
 }
     }
     
@@ -4833,10 +4804,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `beginFileUpload`(`size`: kotlin.ULong): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_begin_file_upload(
-        it, FfiConverterULong.lower(`size`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_begin_file_upload(
+        it,
+        
+        FfiConverterULong.lower(`size`),_status)
 }
     }
     )
@@ -4850,10 +4823,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `bleSecret`(`peer`: kotlin.String): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_ble_secret(
-        it, FfiConverterString.lower(`peer`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_ble_secret(
+        it,
+        
+        FfiConverterString.lower(`peer`),_status)
 }
     }
     )
@@ -4863,10 +4838,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `cancelDeviceLink`()
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_cancel_device_link(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_cancel_device_link(
+        it,
+        _status)
 }
     }
     
@@ -4878,10 +4854,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `cancelDeviceRemoval`(`device`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_cancel_device_removal(
-        it, FfiConverterString.lower(`device`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_cancel_device_removal(
+        it,
+        
+        FfiConverterString.lower(`device`),_status)
 }
     }
     
@@ -4893,10 +4871,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `cancelFileUpload`(`id`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_cancel_file_upload(
-        it, FfiConverterString.lower(`id`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_cancel_file_upload(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
 }
     }
     
@@ -4908,10 +4888,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `cancelScheduled`(`id`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_cancel_scheduled(
-        it, FfiConverterString.lower(`id`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_cancel_scheduled(
+        it,
+        
+        FfiConverterString.lower(`id`),_status)
 }
     }
     
@@ -4923,10 +4905,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `chatTool`(`action`: kotlin.String, `id`: kotlin.String, `value`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_chat_tool(
-        it, FfiConverterString.lower(`action`),FfiConverterString.lower(`id`),FfiConverterString.lower(`value`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_chat_tool(
+        it,
+        
+        FfiConverterString.lower(`action`),
+        FfiConverterString.lower(`id`),
+        FfiConverterString.lower(`value`),_status)
 }
     }
     )
@@ -4936,10 +4922,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `chatWindow`(`active`: kotlin.String?, `limit`: kotlin.UInt, `known`: Map<kotlin.String, kotlin.ULong>): ChatWindowDto {
             return FfiConverterTypeChatWindowDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_chat_window(
-        it, FfiConverterOptionalString.lower(`active`),FfiConverterUInt.lower(`limit`),FfiConverterMapStringULong.lower(`known`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_chat_window(
+        it,
+        
+        FfiConverterOptionalString.lower(`active`),
+        FfiConverterUInt.lower(`limit`),
+        FfiConverterMapStringULong.lower(`known`),_status)
 }
     }
     )
@@ -4949,10 +4939,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `clearAnswer`()
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_clear_answer(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_clear_answer(
+        it,
+        _status)
 }
     }
     
@@ -4964,10 +4955,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `closeGame`(`peer`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_close_game(
-        it, FfiConverterString.lower(`peer`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_close_game(
+        it,
+        
+        FfiConverterString.lower(`peer`),_status)
 }
     }
     
@@ -4979,10 +4972,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `confirmDeviceLink`(`accept`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_confirm_device_link(
-        it, FfiConverterBoolean.lower(`accept`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_confirm_device_link(
+        it,
+        
+        FfiConverterBoolean.lower(`accept`),_status)
 }
     }
     
@@ -4994,10 +4989,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `createGroup`(`name`: kotlin.String, `members`: List<kotlin.String>): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_create_group(
-        it, FfiConverterString.lower(`name`),FfiConverterSequenceString.lower(`members`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_create_group(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterSequenceString.lower(`members`),_status)
 }
     }
     )
@@ -5010,10 +5008,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `createIdentity`(): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_create_identity(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_create_identity(
+        it,
+        _status)
 }
     }
     )
@@ -5026,10 +5025,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `createInvite`(): InviteDto {
             return FfiConverterTypeInviteDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_create_invite(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_create_invite(
+        it,
+        _status)
 }
     }
     )
@@ -5042,10 +5042,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `deleteMessage`(`messageId`: kotlin.String, `everyone`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_delete_message(
-        it, FfiConverterString.lower(`messageId`),FfiConverterBoolean.lower(`everyone`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_delete_message(
+        it,
+        
+        FfiConverterString.lower(`messageId`),
+        FfiConverterBoolean.lower(`everyone`),_status)
 }
     }
     
@@ -5057,10 +5060,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `diagClear`()
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_diag_clear(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_diag_clear(
+        it,
+        _status)
 }
     }
     
@@ -5072,10 +5076,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `diagExport`(`about`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_diag_export(
-        it, FfiConverterString.lower(`about`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_diag_export(
+        it,
+        
+        FfiConverterString.lower(`about`),_status)
 }
     }
     )
@@ -5087,10 +5093,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      * One entry for the diagnostic log from a screen or the platform. Never waits and never fails a caller.
      */override fun `diagLog`(`category`: kotlin.String, `event`: kotlin.String, `detail`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_diag_log(
-        it, FfiConverterString.lower(`category`),FfiConverterString.lower(`event`),FfiConverterString.lower(`detail`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_diag_log(
+        it,
+        
+        FfiConverterString.lower(`category`),
+        FfiConverterString.lower(`event`),
+        FfiConverterString.lower(`detail`),_status)
 }
     }
     
@@ -5102,10 +5112,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `diagStatusJson`(): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_diag_status_json(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_diag_status_json(
+        it,
+        _status)
 }
     }
     )
@@ -5119,10 +5130,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `diagnosticsJson`(`appJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_diagnostics_json(
-        it, FfiConverterString.lower(`appJson`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_diagnostics_json(
+        it,
+        
+        FfiConverterString.lower(`appJson`),_status)
 }
     }
     )
@@ -5135,10 +5148,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `dismissLegacyGroup`(`oldId`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_dismiss_legacy_group(
-        it, FfiConverterString.lower(`oldId`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_dismiss_legacy_group(
+        it,
+        
+        FfiConverterString.lower(`oldId`),_status)
 }
     }
     
@@ -5147,10 +5162,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `dismissRequest`(`uid`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_dismiss_request(
-        it, FfiConverterString.lower(`uid`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_dismiss_request(
+        it,
+        
+        FfiConverterString.lower(`uid`),_status)
 }
     }
     
@@ -5162,10 +5179,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `exportBackup`(`passphrase`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_export_backup(
-        it, FfiConverterString.lower(`passphrase`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_export_backup(
+        it,
+        
+        FfiConverterString.lower(`passphrase`),_status)
 }
     }
     )
@@ -5178,10 +5197,17 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `finishFileUpload`(`peer`: kotlin.String, `id`: kotlin.String, `name`: kotlin.String, `mime`: kotlin.String, `size`: kotlin.ULong, `replyTo`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_finish_file_upload(
-        it, FfiConverterString.lower(`peer`),FfiConverterString.lower(`id`),FfiConverterString.lower(`name`),FfiConverterString.lower(`mime`),FfiConverterULong.lower(`size`),FfiConverterOptionalString.lower(`replyTo`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_finish_file_upload(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterString.lower(`id`),
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`mime`),
+        FfiConverterULong.lower(`size`),
+        FfiConverterOptionalString.lower(`replyTo`),_status)
 }
     }
     )
@@ -5194,10 +5220,17 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `finishGroupFileUpload`(`group`: kotlin.String, `id`: kotlin.String, `name`: kotlin.String, `mime`: kotlin.String, `size`: kotlin.ULong, `replyTo`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_finish_group_file_upload(
-        it, FfiConverterString.lower(`group`),FfiConverterString.lower(`id`),FfiConverterString.lower(`name`),FfiConverterString.lower(`mime`),FfiConverterULong.lower(`size`),FfiConverterOptionalString.lower(`replyTo`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_finish_group_file_upload(
+        it,
+        
+        FfiConverterString.lower(`group`),
+        FfiConverterString.lower(`id`),
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`mime`),
+        FfiConverterULong.lower(`size`),
+        FfiConverterOptionalString.lower(`replyTo`),_status)
 }
     }
     )
@@ -5210,10 +5243,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `frameReceived`(`peer`: kotlin.String, `frame`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_frame_received(
-        it, FfiConverterString.lower(`peer`),FfiConverterString.lower(`frame`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_frame_received(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterString.lower(`frame`),_status)
 }
     }
     
@@ -5227,10 +5263,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `gameBytesReceived`(`peer`: kotlin.String, `reliable`: kotlin.Boolean, `bytes`: kotlin.ByteArray)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_game_bytes_received(
-        it, FfiConverterString.lower(`peer`),FfiConverterBoolean.lower(`reliable`),FfiConverterByteArray.lower(`bytes`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_game_bytes_received(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterBoolean.lower(`reliable`),
+        FfiConverterByteArray.lower(`bytes`),_status)
 }
     }
     
@@ -5242,10 +5282,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `gameChannel`(`peer`: kotlin.String, `reliable`: kotlin.Boolean, `open`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_game_channel(
-        it, FfiConverterString.lower(`peer`),FfiConverterBoolean.lower(`reliable`),FfiConverterBoolean.lower(`open`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_game_channel(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterBoolean.lower(`reliable`),
+        FfiConverterBoolean.lower(`open`),_status)
 }
     }
     
@@ -5257,10 +5301,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `hostScannedLink`(`code`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_host_scanned_link(
-        it, FfiConverterString.lower(`code`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_host_scanned_link(
+        it,
+        
+        FfiConverterString.lower(`code`),_status)
 }
     }
     
@@ -5272,10 +5318,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `importBackup`(`text`: kotlin.String, `passphrase`: kotlin.String): RestoreDto {
             return FfiConverterTypeRestoreDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_import_backup(
-        it, FfiConverterString.lower(`text`),FfiConverterString.lower(`passphrase`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_import_backup(
+        it,
+        
+        FfiConverterString.lower(`text`),
+        FfiConverterString.lower(`passphrase`),_status)
 }
     }
     )
@@ -5289,10 +5338,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `insight`(`name`: kotlin.String, `inputJson`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_insight(
-        it, FfiConverterString.lower(`name`),FfiConverterString.lower(`inputJson`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_insight(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`inputJson`),_status)
 }
     }
     )
@@ -5305,10 +5357,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `joinChannel`(`name`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_join_channel(
-        it, FfiConverterString.lower(`name`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_join_channel(
+        it,
+        
+        FfiConverterString.lower(`name`),_status)
 }
     }
     )
@@ -5321,10 +5375,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `joinDeviceLink`(`code`: kotlin.String, `name`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_join_device_link(
-        it, FfiConverterString.lower(`code`),FfiConverterString.lower(`name`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_join_device_link(
+        it,
+        
+        FfiConverterString.lower(`code`),
+        FfiConverterString.lower(`name`),_status)
 }
     }
     
@@ -5337,10 +5394,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `lanBeacon`(`port`: kotlin.UShort): kotlin.String? {
             return FfiConverterOptionalString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_lan_beacon(
-        it, FfiConverterUShort.lower(`port`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_lan_beacon(
+        it,
+        
+        FfiConverterUShort.lower(`port`),_status)
 }
     }
     )
@@ -5353,10 +5412,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `lanBeaconSeen`(`beacon`: kotlin.String): LanPeerDto? {
             return FfiConverterOptionalTypeLanPeerDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_lan_beacon_seen(
-        it, FfiConverterString.lower(`beacon`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_lan_beacon_seen(
+        it,
+        
+        FfiConverterString.lower(`beacon`),_status)
 }
     }
     )
@@ -5369,10 +5430,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `lastWipeReport`(): WipeReportDto? {
             return FfiConverterOptionalTypeWipeReportDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_last_wipe_report(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_last_wipe_report(
+        it,
+        _status)
 }
     }
     )
@@ -5382,10 +5444,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `leaveChannel`(`name`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_leave_channel(
-        it, FfiConverterString.lower(`name`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_leave_channel(
+        it,
+        
+        FfiConverterString.lower(`name`),_status)
 }
     }
     
@@ -5394,10 +5458,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `leaveGroup`(`group`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_leave_group(
-        it, FfiConverterString.lower(`group`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_leave_group(
+        it,
+        
+        FfiConverterString.lower(`group`),_status)
 }
     }
     
@@ -5406,10 +5472,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `linkDown`(`peer`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_link_down(
-        it, FfiConverterString.lower(`peer`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_link_down(
+        it,
+        
+        FfiConverterString.lower(`peer`),_status)
 }
     }
     
@@ -5421,10 +5489,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `linkUp`(`peer`: kotlin.String, `path`: PathKind, `kind`: LinkKind)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_link_up(
-        it, FfiConverterString.lower(`peer`),FfiConverterTypePathKind.lower(`path`),FfiConverterTypeLinkKind.lower(`kind`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_link_up(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterTypePathKind.lower(`path`),
+        FfiConverterTypeLinkKind.lower(`kind`),_status)
 }
     }
     
@@ -5436,10 +5508,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `loadFile`(`messageId`: kotlin.String): FileDto? {
             return FfiConverterOptionalTypeFileDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_load_file(
-        it, FfiConverterString.lower(`messageId`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_load_file(
+        it,
+        
+        FfiConverterString.lower(`messageId`),_status)
 }
     }
     )
@@ -5452,10 +5526,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `markConversationRead`(`conversation`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_mark_conversation_read(
-        it, FfiConverterString.lower(`conversation`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_mark_conversation_read(
+        it,
+        
+        FfiConverterString.lower(`conversation`),_status)
 }
     }
     
@@ -5464,10 +5540,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `markRead`(`peer`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_mark_read(
-        it, FfiConverterString.lower(`peer`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_mark_read(
+        it,
+        
+        FfiConverterString.lower(`peer`),_status)
 }
     }
     
@@ -5479,10 +5557,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `meshFrame`(`link`: kotlin.String, `frame`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_mesh_frame(
-        it, FfiConverterString.lower(`link`),FfiConverterString.lower(`frame`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_mesh_frame(
+        it,
+        
+        FfiConverterString.lower(`link`),
+        FfiConverterString.lower(`frame`),_status)
 }
     }
     
@@ -5495,10 +5576,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `meshHopsJson`(): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_mesh_hops_json(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_mesh_hops_json(
+        it,
+        _status)
 }
     }
     )
@@ -5508,10 +5590,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `meshLinkDown`(`link`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_mesh_link_down(
-        it, FfiConverterString.lower(`link`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_mesh_link_down(
+        it,
+        
+        FfiConverterString.lower(`link`),_status)
 }
     }
     
@@ -5523,10 +5607,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `meshLinkUp`(`link`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_mesh_link_up(
-        it, FfiConverterString.lower(`link`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_mesh_link_up(
+        it,
+        
+        FfiConverterString.lower(`link`),_status)
 }
     }
     
@@ -5539,10 +5625,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `messageReceiptsJson`(`messageId`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_message_receipts_json(
-        it, FfiConverterString.lower(`messageId`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_message_receipts_json(
+        it,
+        
+        FfiConverterString.lower(`messageId`),_status)
 }
     }
     )
@@ -5555,10 +5643,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `messagesBefore`(`conversation`: kotlin.String, `before`: kotlin.String?, `limit`: kotlin.UInt): MessagePageDto {
             return FfiConverterTypeMessagePageDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_messages_before(
-        it, FfiConverterString.lower(`conversation`),FfiConverterOptionalString.lower(`before`),FfiConverterUInt.lower(`limit`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_messages_before(
+        it,
+        
+        FfiConverterString.lower(`conversation`),
+        FfiConverterOptionalString.lower(`before`),
+        FfiConverterUInt.lower(`limit`),_status)
 }
     }
     )
@@ -5571,10 +5663,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      * and turn it into a Flow; each call takes the next event in order.
      */override fun `nextEvent`(`timeoutMs`: kotlin.UInt): EventDto? {
             return FfiConverterOptionalTypeEventDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_next_event(
-        it, FfiConverterUInt.lower(`timeoutMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_next_event(
+        it,
+        
+        FfiConverterUInt.lower(`timeoutMs`),_status)
 }
     }
     )
@@ -5587,10 +5681,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `openGame`(`peer`: kotlin.String): GameOpenActionDto {
             return FfiConverterTypeGameOpenActionDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_open_game(
-        it, FfiConverterString.lower(`peer`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_open_game(
+        it,
+        
+        FfiConverterString.lower(`peer`),_status)
 }
     }
     )
@@ -5600,10 +5696,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `ownCard`(`name`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_own_card(
-        it, FfiConverterOptionalString.lower(`name`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_own_card(
+        it,
+        
+        FfiConverterOptionalString.lower(`name`),_status)
 }
     }
     )
@@ -5613,10 +5711,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `prefsJson`(): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_prefs_json(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_prefs_json(
+        it,
+        _status)
 }
     }
     )
@@ -5630,10 +5729,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `previewInvite`(`text`: kotlin.String): PreviewDto? {
             return FfiConverterOptionalTypePreviewDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_preview_invite(
-        it, FfiConverterString.lower(`text`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_preview_invite(
+        it,
+        
+        FfiConverterString.lower(`text`),_status)
 }
     }
     )
@@ -5646,10 +5747,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `quickSendTimesJson`(): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_quick_send_times_json(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_quick_send_times_json(
+        it,
+        _status)
 }
     }
     )
@@ -5662,10 +5764,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `react`(`messageId`: kotlin.String, `emoji`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_react(
-        it, FfiConverterString.lower(`messageId`),FfiConverterString.lower(`emoji`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_react(
+        it,
+        
+        FfiConverterString.lower(`messageId`),
+        FfiConverterString.lower(`emoji`),_status)
 }
     }
     
@@ -5674,10 +5779,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `recoverIdentity`(`phrase`: kotlin.String, `passphrase`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_recover_identity(
-        it, FfiConverterString.lower(`phrase`),FfiConverterString.lower(`passphrase`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_recover_identity(
+        it,
+        
+        FfiConverterString.lower(`phrase`),
+        FfiConverterString.lower(`passphrase`),_status)
 }
     }
     
@@ -5689,10 +5797,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `recreateLegacyGroup`(`oldId`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_recreate_legacy_group(
-        it, FfiConverterString.lower(`oldId`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_recreate_legacy_group(
+        it,
+        
+        FfiConverterString.lower(`oldId`),_status)
 }
     }
     )
@@ -5705,10 +5815,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `removeContact`(`uid`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_remove_contact(
-        it, FfiConverterString.lower(`uid`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_remove_contact(
+        it,
+        
+        FfiConverterString.lower(`uid`),_status)
 }
     }
     
@@ -5720,10 +5832,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `removeDeviceNow`(`device`: kotlin.String, `phrase`: kotlin.String, `passphrase`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_remove_device_now(
-        it, FfiConverterString.lower(`device`),FfiConverterString.lower(`phrase`),FfiConverterString.lower(`passphrase`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_remove_device_now(
+        it,
+        
+        FfiConverterString.lower(`device`),
+        FfiConverterString.lower(`phrase`),
+        FfiConverterString.lower(`passphrase`),_status)
 }
     }
     
@@ -5732,10 +5848,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `removeGroupMember`(`group`: kotlin.String, `uid`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_remove_group_member(
-        it, FfiConverterString.lower(`group`),FfiConverterString.lower(`uid`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_remove_group_member(
+        it,
+        
+        FfiConverterString.lower(`group`),
+        FfiConverterString.lower(`uid`),_status)
 }
     }
     
@@ -5747,10 +5866,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `renameContact`(`uid`: kotlin.String, `name`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_rename_contact(
-        it, FfiConverterString.lower(`uid`),FfiConverterString.lower(`name`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_rename_contact(
+        it,
+        
+        FfiConverterString.lower(`uid`),
+        FfiConverterString.lower(`name`),_status)
 }
     }
     
@@ -5759,10 +5881,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `renameGroup`(`group`: kotlin.String, `name`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_rename_group(
-        it, FfiConverterString.lower(`group`),FfiConverterString.lower(`name`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_rename_group(
+        it,
+        
+        FfiConverterString.lower(`group`),
+        FfiConverterString.lower(`name`),_status)
 }
     }
     
@@ -5775,10 +5900,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `repairContact`(`uid`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_repair_contact(
-        it, FfiConverterString.lower(`uid`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_repair_contact(
+        it,
+        
+        FfiConverterString.lower(`uid`),_status)
 }
     }
     
@@ -5790,10 +5917,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `requestChat`(`uid`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_request_chat(
-        it, FfiConverterString.lower(`uid`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_request_chat(
+        it,
+        
+        FfiConverterString.lower(`uid`),_status)
 }
     }
     
@@ -5806,10 +5935,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `requestDeviceRemoval`(`device`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_request_device_removal(
-        it, FfiConverterString.lower(`device`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_request_device_removal(
+        it,
+        
+        FfiConverterString.lower(`device`),_status)
 }
     }
     
@@ -5821,10 +5952,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `resetDialBackoff`(`peer`: kotlin.String?)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_reset_dial_backoff(
-        it, FfiConverterOptionalString.lower(`peer`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_reset_dial_backoff(
+        it,
+        
+        FfiConverterOptionalString.lower(`peer`),_status)
 }
     }
     
@@ -5833,10 +5966,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `retryAnswer`()
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_retry_answer(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_retry_answer(
+        it,
+        _status)
 }
     }
     
@@ -5848,10 +5982,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `retryMessage`(`messageId`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_retry_message(
-        it, FfiConverterString.lower(`messageId`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_retry_message(
+        it,
+        
+        FfiConverterString.lower(`messageId`),_status)
 }
     }
     
@@ -5863,10 +5999,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `saveFilePath`(`messageId`: kotlin.String, `path`: kotlin.String): SavedFileDto? {
             return FfiConverterOptionalTypeSavedFileDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_save_file_path(
-        it, FfiConverterString.lower(`messageId`),FfiConverterString.lower(`path`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_save_file_path(
+        it,
+        
+        FfiConverterString.lower(`messageId`),
+        FfiConverterString.lower(`path`),_status)
 }
     }
     )
@@ -5880,10 +6019,15 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `scheduleMessage`(`target`: kotlin.String, `group`: kotlin.Boolean, `text`: kotlin.String, `at`: kotlin.Long)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_schedule_message(
-        it, FfiConverterString.lower(`target`),FfiConverterBoolean.lower(`group`),FfiConverterString.lower(`text`),FfiConverterLong.lower(`at`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_schedule_message(
+        it,
+        
+        FfiConverterString.lower(`target`),
+        FfiConverterBoolean.lower(`group`),
+        FfiConverterString.lower(`text`),
+        FfiConverterLong.lower(`at`),_status)
 }
     }
     
@@ -5895,10 +6039,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `search`(`query`: kotlin.String, `limit`: kotlin.UInt): List<SearchHitDto> {
             return FfiConverterSequenceTypeSearchHitDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_search(
-        it, FfiConverterString.lower(`query`),FfiConverterUInt.lower(`limit`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_search(
+        it,
+        
+        FfiConverterString.lower(`query`),
+        FfiConverterUInt.lower(`limit`),_status)
 }
     }
     )
@@ -5911,10 +6058,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `selfTestJson`(): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_self_test_json(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_self_test_json(
+        it,
+        _status)
 }
     }
     )
@@ -5927,10 +6075,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `sendChannelMessage`(`name`: kotlin.String, `text`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_send_channel_message(
-        it, FfiConverterString.lower(`name`),FfiConverterString.lower(`text`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_send_channel_message(
+        it,
+        
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`text`),_status)
 }
     }
     )
@@ -5943,10 +6094,16 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `sendFile`(`peer`: kotlin.String, `name`: kotlin.String, `mime`: kotlin.String, `data`: kotlin.ByteArray, `replyTo`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_send_file(
-        it, FfiConverterString.lower(`peer`),FfiConverterString.lower(`name`),FfiConverterString.lower(`mime`),FfiConverterByteArray.lower(`data`),FfiConverterOptionalString.lower(`replyTo`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_send_file(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`mime`),
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterOptionalString.lower(`replyTo`),_status)
 }
     }
     )
@@ -5959,10 +6116,16 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `sendFilePath`(`peer`: kotlin.String, `name`: kotlin.String, `mime`: kotlin.String, `path`: kotlin.String, `replyTo`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_send_file_path(
-        it, FfiConverterString.lower(`peer`),FfiConverterString.lower(`name`),FfiConverterString.lower(`mime`),FfiConverterString.lower(`path`),FfiConverterOptionalString.lower(`replyTo`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_send_file_path(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`mime`),
+        FfiConverterString.lower(`path`),
+        FfiConverterOptionalString.lower(`replyTo`),_status)
 }
     }
     )
@@ -5977,10 +6140,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `sendGame`(`peer`: kotlin.String, `reliable`: kotlin.Boolean, `bytes`: kotlin.ByteArray)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_send_game(
-        it, FfiConverterString.lower(`peer`),FfiConverterBoolean.lower(`reliable`),FfiConverterByteArray.lower(`bytes`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_send_game(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterBoolean.lower(`reliable`),
+        FfiConverterByteArray.lower(`bytes`),_status)
 }
     }
     
@@ -5992,10 +6159,16 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `sendGroupFile`(`group`: kotlin.String, `name`: kotlin.String, `mime`: kotlin.String, `data`: kotlin.ByteArray, `replyTo`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_send_group_file(
-        it, FfiConverterString.lower(`group`),FfiConverterString.lower(`name`),FfiConverterString.lower(`mime`),FfiConverterByteArray.lower(`data`),FfiConverterOptionalString.lower(`replyTo`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_send_group_file(
+        it,
+        
+        FfiConverterString.lower(`group`),
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`mime`),
+        FfiConverterByteArray.lower(`data`),
+        FfiConverterOptionalString.lower(`replyTo`),_status)
 }
     }
     )
@@ -6008,10 +6181,16 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `sendGroupFilePath`(`group`: kotlin.String, `name`: kotlin.String, `mime`: kotlin.String, `path`: kotlin.String, `replyTo`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_send_group_file_path(
-        it, FfiConverterString.lower(`group`),FfiConverterString.lower(`name`),FfiConverterString.lower(`mime`),FfiConverterString.lower(`path`),FfiConverterOptionalString.lower(`replyTo`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_send_group_file_path(
+        it,
+        
+        FfiConverterString.lower(`group`),
+        FfiConverterString.lower(`name`),
+        FfiConverterString.lower(`mime`),
+        FfiConverterString.lower(`path`),
+        FfiConverterOptionalString.lower(`replyTo`),_status)
 }
     }
     )
@@ -6021,10 +6200,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `sendGroupMessage`(`group`: kotlin.String, `text`: kotlin.String, `replyTo`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_send_group_message(
-        it, FfiConverterString.lower(`group`),FfiConverterString.lower(`text`),FfiConverterOptionalString.lower(`replyTo`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_send_group_message(
+        it,
+        
+        FfiConverterString.lower(`group`),
+        FfiConverterString.lower(`text`),
+        FfiConverterOptionalString.lower(`replyTo`),_status)
 }
     }
     )
@@ -6034,10 +6217,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `sendMessage`(`peer`: kotlin.String, `text`: kotlin.String, `replyTo`: kotlin.String?): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_send_message(
-        it, FfiConverterString.lower(`peer`),FfiConverterString.lower(`text`),FfiConverterOptionalString.lower(`replyTo`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_send_message(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterString.lower(`text`),
+        FfiConverterOptionalString.lower(`replyTo`),_status)
 }
     }
     )
@@ -6051,10 +6238,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `sendSignal`(`peer`: kotlin.String, `kind`: SignalKindDto, `sdp`: kotlin.String?)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_send_signal(
-        it, FfiConverterString.lower(`peer`),FfiConverterTypeSignalKindDto.lower(`kind`),FfiConverterOptionalString.lower(`sdp`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_send_signal(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterTypeSignalKindDto.lower(`kind`),
+        FfiConverterOptionalString.lower(`sdp`),_status)
 }
     }
     
@@ -6066,10 +6257,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setAcceptRequests`(`value`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_accept_requests(
-        it, FfiConverterBoolean.lower(`value`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_accept_requests(
+        it,
+        
+        FfiConverterBoolean.lower(`value`),_status)
 }
     }
     
@@ -6081,10 +6274,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setArchived`(`conversation`: kotlin.String, `archived`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_archived(
-        it, FfiConverterString.lower(`conversation`),FfiConverterBoolean.lower(`archived`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_archived(
+        it,
+        
+        FfiConverterString.lower(`conversation`),
+        FfiConverterBoolean.lower(`archived`),_status)
 }
     }
     
@@ -6096,10 +6292,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setBackgroundPolicy`(`internetSync`: kotlin.Boolean, `bulk`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_background_policy(
-        it, FfiConverterBoolean.lower(`internetSync`),FfiConverterBoolean.lower(`bulk`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_background_policy(
+        it,
+        
+        FfiConverterBoolean.lower(`internetSync`),
+        FfiConverterBoolean.lower(`bulk`),_status)
 }
     }
     
@@ -6111,10 +6310,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setBulkAllowed`(`allowed`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_bulk_allowed(
-        it, FfiConverterBoolean.lower(`allowed`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_bulk_allowed(
+        it,
+        
+        FfiConverterBoolean.lower(`allowed`),_status)
 }
     }
     
@@ -6126,10 +6327,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setChecked`(`uid`: kotlin.String, `checked`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_checked(
-        it, FfiConverterString.lower(`uid`),FfiConverterBoolean.lower(`checked`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_checked(
+        it,
+        
+        FfiConverterString.lower(`uid`),
+        FfiConverterBoolean.lower(`checked`),_status)
 }
     }
     
@@ -6141,10 +6345,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setDiagEnabled`(`enabled`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_diag_enabled(
-        it, FfiConverterBoolean.lower(`enabled`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_diag_enabled(
+        it,
+        
+        FfiConverterBoolean.lower(`enabled`),_status)
 }
     }
     
@@ -6156,10 +6362,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setDisplayName`(`name`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_display_name(
-        it, FfiConverterString.lower(`name`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_display_name(
+        it,
+        
+        FfiConverterString.lower(`name`),_status)
 }
     }
     
@@ -6172,10 +6380,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setGameTransport`(`callbacks`: GameTransportCallbacks)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_game_transport(
-        it, FfiConverterTypeGameTransportCallbacks.lower(`callbacks`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_game_transport(
+        it,
+        
+        FfiConverterTypeGameTransportCallbacks.lower(`callbacks`),_status)
 }
     }
     
@@ -6184,10 +6394,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `setGroupOnly`(`value`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_group_only(
-        it, FfiConverterBoolean.lower(`value`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_group_only(
+        it,
+        
+        FfiConverterBoolean.lower(`value`),_status)
 }
     }
     
@@ -6199,10 +6411,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setLinkPath`(`peer`: kotlin.String, `path`: PathKind)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_link_path(
-        it, FfiConverterString.lower(`peer`),FfiConverterTypePathKind.lower(`path`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_link_path(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterTypePathKind.lower(`path`),_status)
 }
     }
     
@@ -6214,10 +6429,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setMuteUntil`(`conversation`: kotlin.String, `untilMs`: kotlin.Long)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_mute_until(
-        it, FfiConverterString.lower(`conversation`),FfiConverterLong.lower(`untilMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_mute_until(
+        it,
+        
+        FfiConverterString.lower(`conversation`),
+        FfiConverterLong.lower(`untilMs`),_status)
 }
     }
     
@@ -6229,10 +6447,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setMuted`(`uid`: kotlin.String, `muted`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_muted(
-        it, FfiConverterString.lower(`uid`),FfiConverterBoolean.lower(`muted`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_muted(
+        it,
+        
+        FfiConverterString.lower(`uid`),
+        FfiConverterBoolean.lower(`muted`),_status)
 }
     }
     
@@ -6244,10 +6465,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setQuietHours`(`enabled`: kotlin.Boolean, `from`: kotlin.UShort, `to`: kotlin.UShort)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_quiet_hours(
-        it, FfiConverterBoolean.lower(`enabled`),FfiConverterUShort.lower(`from`),FfiConverterUShort.lower(`to`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_quiet_hours(
+        it,
+        
+        FfiConverterBoolean.lower(`enabled`),
+        FfiConverterUShort.lower(`from`),
+        FfiConverterUShort.lower(`to`),_status)
 }
     }
     
@@ -6259,10 +6484,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setSecureScreen`(`on`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_secure_screen(
-        it, FfiConverterBoolean.lower(`on`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_secure_screen(
+        it,
+        
+        FfiConverterBoolean.lower(`on`),_status)
 }
     }
     
@@ -6274,10 +6501,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setSilent`(`conversation`: kotlin.String, `silent`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_silent(
-        it, FfiConverterString.lower(`conversation`),FfiConverterBoolean.lower(`silent`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_silent(
+        it,
+        
+        FfiConverterString.lower(`conversation`),
+        FfiConverterBoolean.lower(`silent`),_status)
 }
     }
     
@@ -6289,10 +6519,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setStoreForward`(`value`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_store_forward(
-        it, FfiConverterBoolean.lower(`value`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_store_forward(
+        it,
+        
+        FfiConverterBoolean.lower(`value`),_status)
 }
     }
     
@@ -6304,10 +6536,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setSyncMedia`(`on`: kotlin.Boolean)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_sync_media(
-        it, FfiConverterBoolean.lower(`on`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_sync_media(
+        it,
+        
+        FfiConverterBoolean.lower(`on`),_status)
 }
     }
     
@@ -6320,10 +6554,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `setUtcOffsetMinutes`(`minutes`: kotlin.Int)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_set_utc_offset_minutes(
-        it, FfiConverterInt.lower(`minutes`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_set_utc_offset_minutes(
+        it,
+        
+        FfiConverterInt.lower(`minutes`),_status)
 }
     }
     
@@ -6336,10 +6572,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `shouldNotify`(`conversation`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_should_notify(
-        it, FfiConverterString.lower(`conversation`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_should_notify(
+        it,
+        
+        FfiConverterString.lower(`conversation`),_status)
 }
     }
     )
@@ -6352,10 +6590,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `shutdown`()
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_shutdown(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_shutdown(
+        it,
+        _status)
 }
     }
     
@@ -6367,10 +6606,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `signalBlob`(`mailbox`: kotlin.String, `blob`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_signal_blob(
-        it, FfiConverterString.lower(`mailbox`),FfiConverterString.lower(`blob`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_signal_blob(
+        it,
+        
+        FfiConverterString.lower(`mailbox`),
+        FfiConverterString.lower(`blob`),_status)
 }
     }
     
@@ -6382,10 +6624,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `snapshot`(): SnapshotDto {
             return FfiConverterTypeSnapshotDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_snapshot(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_snapshot(
+        it,
+        _status)
 }
     }
     )
@@ -6399,10 +6642,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `snapshotRecent`(`perChat`: kotlin.UInt): SnapshotDto {
             return FfiConverterTypeSnapshotDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_snapshot_recent(
-        it, FfiConverterUInt.lower(`perChat`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_snapshot_recent(
+        it,
+        
+        FfiConverterUInt.lower(`perChat`),_status)
 }
     }
     )
@@ -6415,10 +6660,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `startDeviceLink`(): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_start_device_link(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_start_device_link(
+        it,
+        _status)
 }
     }
     )
@@ -6431,10 +6677,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `startScanLinkOffer`(`name`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_start_scan_link_offer(
-        it, FfiConverterString.lower(`name`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_start_scan_link_offer(
+        it,
+        
+        FfiConverterString.lower(`name`),_status)
 }
     }
     )
@@ -6444,10 +6692,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
     @Throws(FfiException::class)override fun `stopInvite`()
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_stop_invite(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_stop_invite(
+        it,
+        _status)
 }
     }
     
@@ -6459,10 +6708,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `storageByChatJson`(): kotlin.String {
             return FfiConverterString.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_storage_by_chat_json(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_storage_by_chat_json(
+        it,
+        _status)
 }
     }
     )
@@ -6475,10 +6725,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `submitLinkCode`(`digits`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_submit_link_code(
-        it, FfiConverterString.lower(`digits`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_submit_link_code(
+        it,
+        
+        FfiConverterString.lower(`digits`),_status)
 }
     }
     )
@@ -6491,10 +6743,12 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `togglePin`(`conversation`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_toggle_pin(
-        it, FfiConverterString.lower(`conversation`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_toggle_pin(
+        it,
+        
+        FfiConverterString.lower(`conversation`),_status)
 }
     }
     
@@ -6506,10 +6760,13 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `wipeConversation`(`conversation`: kotlin.String, `eraseSession`: kotlin.Boolean): WipeReportDto {
             return FfiConverterTypeWipeReportDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_wipe_conversation(
-        it, FfiConverterString.lower(`conversation`),FfiConverterBoolean.lower(`eraseSession`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_wipe_conversation(
+        it,
+        
+        FfiConverterString.lower(`conversation`),
+        FfiConverterBoolean.lower(`eraseSession`),_status)
 }
     }
     )
@@ -6523,10 +6780,11 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `wipeEverything`(): WipeReportDto {
             return FfiConverterTypeWipeReportDto.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_wipe_everything(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_wipe_everything(
+        it,
+        _status)
 }
     }
     )
@@ -6539,16 +6797,24 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
      */
     @Throws(FfiException::class)override fun `writeFileUpload`(`id`: kotlin.String, `size`: kotlin.ULong, `offset`: kotlin.ULong, `data`: kotlin.ByteArray)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_privcordengine_write_file_upload(
-        it, FfiConverterString.lower(`id`),FfiConverterULong.lower(`size`),FfiConverterULong.lower(`offset`),FfiConverterByteArray.lower(`data`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_privcordengine_write_file_upload(
+        it,
+        
+        FfiConverterString.lower(`id`),
+        FfiConverterULong.lower(`size`),
+        FfiConverterULong.lower(`offset`),
+        FfiConverterByteArray.lower(`data`),_status)
 }
     }
     
     
 
     
+
+    
+
 
     
     companion object {
@@ -6560,8 +6826,14 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     @Throws(FfiException::class) fun `start`(`dbPath`: kotlin.String, `context`: kotlin.String, `secure`: SecureStoreCallbacks, `transport`: TransportCallbacks, `notifier`: NotifierCallbacks): PrivcordEngine {
             return FfiConverterTypePrivcordEngine.lift(
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_constructor_privcordengine_start(
-        FfiConverterString.lower(`dbPath`),FfiConverterString.lower(`context`),FfiConverterTypeSecureStoreCallbacks.lower(`secure`),FfiConverterTypeTransportCallbacks.lower(`transport`),FfiConverterTypeNotifierCallbacks.lower(`notifier`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_constructor_privcordengine_start(
+    
+        
+        FfiConverterString.lower(`dbPath`),
+        FfiConverterString.lower(`context`),
+        FfiConverterTypeSecureStoreCallbacks.lower(`secure`),
+        FfiConverterTypeTransportCallbacks.lower(`transport`),
+        FfiConverterTypeNotifierCallbacks.lower(`notifier`),_status)
 }
     )
     }
@@ -6572,50 +6844,43 @@ open class PrivcordEngine: Disposable, AutoCloseable, PrivcordEngineInterface {
     
 }
 
+
 /**
  * @suppress
  */
-public object FfiConverterTypePrivcordEngine: FfiConverter<PrivcordEngine, Pointer> {
-
-    override fun lower(value: PrivcordEngine): Pointer {
-        return value.uniffiClonePointer()
+public object FfiConverterTypePrivcordEngine: FfiConverter<PrivcordEngine, Long> {
+    override fun lower(value: PrivcordEngine): Long {
+        return value.uniffiCloneHandle()
     }
 
-    override fun lift(value: Pointer): PrivcordEngine {
-        return PrivcordEngine(value)
+    override fun lift(value: Long): PrivcordEngine {
+        return PrivcordEngine(UniffiWithHandle, value)
     }
 
     override fun read(buf: ByteBuffer): PrivcordEngine {
-        // The Rust code always writes pointers as 8 bytes, and will
-        // fail to compile if they don't fit.
-        return lift(Pointer(buf.getLong()))
+        return lift(buf.getLong())
     }
 
     override fun allocationSize(value: PrivcordEngine) = 8UL
 
     override fun write(value: PrivcordEngine, buf: ByteBuffer) {
-        // The Rust code always expects pointers written as 8 bytes,
-        // and will fail to compile if they don't fit.
-        buf.putLong(Pointer.nativeValue(lower(value)))
+        buf.putLong(lower(value))
     }
 }
 
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -6640,13 +6905,13 @@ public object FfiConverterTypePrivcordEngine: FfiConverter<PrivcordEngine, Point
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -6725,29 +6990,41 @@ public interface SecureStoreCallbacks {
 /**
  * OS-backed secret storage. `load` returns 64 bytes (the two private scalars) or nothing.
  */
-open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallbacks {
+open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallbacks
+{
 
-    constructor(pointer: Pointer) {
-        this.pointer = pointer
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
     }
 
     /**
+     * @suppress
+     *
      * This constructor can be used to instantiate a fake object. Only used for tests. Any
      * attempt to actually use an object constructed this way will fail as there is no
      * connected Rust object.
      */
     @Suppress("UNUSED_PARAMETER")
-    constructor(noPointer: NoPointer) {
-        this.pointer = null
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
     }
 
-    protected val pointer: Pointer?
-    protected val cleanable: UniffiCleaner.Cleanable
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
 
     private val wasDestroyed = AtomicBoolean(false)
     private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
     override fun destroy() {
         // Only allow a single call to this method.
@@ -6755,7 +7032,7 @@ open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallb
         if (this.wasDestroyed.compareAndSet(false, true)) {
             // This decrement always matches the initial count of 1 given at creation time.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
@@ -6765,7 +7042,7 @@ open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallb
         this.destroy()
     }
 
-    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
         // Check and increment the call counter, to keep the object alive.
         // This needs a compare-and-set retry loop in case of concurrent updates.
         do {
@@ -6777,41 +7054,55 @@ open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallb
                 throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
             }
         } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the pointer being freed concurrently.
+        // Now we can safely do the method call without the handle being freed concurrently.
         try {
-            return block(this.uniffiClonePointer())
+            return block(this.uniffiCloneHandle())
         } finally {
             // This decrement always matches the increment we performed above.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
 
     // Use a static inner class instead of a closure so as not to accidentally
     // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
         override fun run() {
-            pointer?.let { ptr ->
-                uniffiRustCall { status ->
-                    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_free_securestorecallbacks(ptr, status)
-                }
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_privcord_ffi_fn_free_securestorecallbacks(handle, status)
             }
         }
     }
 
-    fun uniffiClonePointer(): Pointer {
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
         return uniffiRustCall() { status ->
-            UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_clone_securestorecallbacks(pointer!!, status)
+            UniffiLib.uniffi_privcord_ffi_fn_clone_securestorecallbacks(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
     override fun `loadIdentity`(): kotlin.ByteArray? {
             return FfiConverterOptionalByteArray.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_securestorecallbacks_load_identity(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_securestorecallbacks_load_identity(
+        it,
+        _status)
 }
     }
     )
@@ -6820,10 +7111,12 @@ open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallb
 
     override fun `saveIdentity`(`secrets`: kotlin.ByteArray): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_securestorecallbacks_save_identity(
-        it, FfiConverterByteArray.lower(`secrets`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_securestorecallbacks_save_identity(
+        it,
+        
+        FfiConverterByteArray.lower(`secrets`),_status)
 }
     }
     )
@@ -6832,10 +7125,11 @@ open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallb
 
     override fun `deleteIdentity`()
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_securestorecallbacks_delete_identity(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_securestorecallbacks_delete_identity(
+        it,
+        _status)
 }
     }
     
@@ -6848,10 +7142,11 @@ open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallb
      * is gone for good): only "Missing" may lead to a new key, which would make the existing database unreadable.
      */override fun `loadDatabaseKey`(): DatabaseKeyRead {
             return FfiConverterTypeDatabaseKeyRead.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_securestorecallbacks_load_database_key(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_securestorecallbacks_load_database_key(
+        it,
+        _status)
 }
     }
     )
@@ -6860,10 +7155,12 @@ open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallb
 
     override fun `saveDatabaseKey`(`key`: kotlin.ByteArray): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_securestorecallbacks_save_database_key(
-        it, FfiConverterByteArray.lower(`key`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_securestorecallbacks_save_database_key(
+        it,
+        
+        FfiConverterByteArray.lower(`key`),_status)
 }
     }
     )
@@ -6873,10 +7170,17 @@ open class SecureStoreCallbacksImpl: Disposable, AutoCloseable, SecureStoreCallb
     
 
     
+
+
     
+    
+    /**
+     * @suppress
+     */
     companion object
     
 }
+
 
 
 // Put the implementation in an object so we don't pollute the top-level namespace
@@ -6945,13 +7249,20 @@ internal object uniffiCallbackInterfaceSecureStoreCallbacks {
         }
     }
 
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeSecureStoreCallbacks.handleMap.clone(handle)
+        }
+    }
+
     internal var vtable = UniffiVTableCallbackInterfaceSecureStoreCallbacks.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
         `loadIdentity`,
         `saveIdentity`,
         `deleteIdentity`,
         `loadDatabaseKey`,
         `saveDatabaseKey`,
-        uniffiFree,
     )
 
     // Registers the foreign callback with the Rust side.
@@ -6964,48 +7275,54 @@ internal object uniffiCallbackInterfaceSecureStoreCallbacks {
 /**
  * @suppress
  */
-public object FfiConverterTypeSecureStoreCallbacks: FfiConverter<SecureStoreCallbacks, Pointer> {
+public object FfiConverterTypeSecureStoreCallbacks: FfiConverter<SecureStoreCallbacks, Long> {
     internal val handleMap = UniffiHandleMap<SecureStoreCallbacks>()
 
-    override fun lower(value: SecureStoreCallbacks): Pointer {
-        return Pointer(handleMap.insert(value))
+    override fun lower(value: SecureStoreCallbacks): Long {
+        if (value is SecureStoreCallbacksImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
     }
 
-    override fun lift(value: Pointer): SecureStoreCallbacks {
-        return SecureStoreCallbacksImpl(value)
+    override fun lift(value: Long): SecureStoreCallbacks {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return SecureStoreCallbacksImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
     }
 
     override fun read(buf: ByteBuffer): SecureStoreCallbacks {
-        // The Rust code always writes pointers as 8 bytes, and will
-        // fail to compile if they don't fit.
-        return lift(Pointer(buf.getLong()))
+        return lift(buf.getLong())
     }
 
     override fun allocationSize(value: SecureStoreCallbacks) = 8UL
 
     override fun write(value: SecureStoreCallbacks, buf: ByteBuffer) {
-        // The Rust code always expects pointers written as 8 bytes,
-        // and will fail to compile if they don't fit.
-        buf.putLong(Pointer.nativeValue(lower(value)))
+        buf.putLong(lower(value))
     }
 }
 
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -7030,13 +7347,13 @@ public object FfiConverterTypeSecureStoreCallbacks: FfiConverter<SecureStoreCall
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -7154,22 +7471,29 @@ public interface SignalingClientInterface {
  * The relay connections of one install: one socket per relay for every mailbox, the same Rust code on every platform. The
  * platform only opens WebSockets and reports what happens on them.
  */
-open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface {
+open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface
+{
 
-    constructor(pointer: Pointer) {
-        this.pointer = pointer
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
     }
 
     /**
+     * @suppress
+     *
      * This constructor can be used to instantiate a fake object. Only used for tests. Any
      * attempt to actually use an object constructed this way will fail as there is no
      * connected Rust object.
      */
     @Suppress("UNUSED_PARAMETER")
-    constructor(noPointer: NoPointer) {
-        this.pointer = null
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
     }
     /**
      * `nostr_relays` are public Nostr relays; `relays` are PrivCord relays (with `?token=` when one is needed).
@@ -7177,18 +7501,27 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
      * so this layer leaves that to it.
      */
     constructor(`nostrRelays`: List<kotlin.String>, `relays`: List<kotlin.String>, `transportKeepsAlive`: kotlin.Boolean) :
-        this(
+        this(UniffiWithHandle, 
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_constructor_signalingclient_new(
-        FfiConverterSequenceString.lower(`nostrRelays`),FfiConverterSequenceString.lower(`relays`),FfiConverterBoolean.lower(`transportKeepsAlive`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_constructor_signalingclient_new(
+    
+        
+        FfiConverterSequenceString.lower(`nostrRelays`),
+        FfiConverterSequenceString.lower(`relays`),
+        FfiConverterBoolean.lower(`transportKeepsAlive`),_status)
 }
     )
 
-    protected val pointer: Pointer?
-    protected val cleanable: UniffiCleaner.Cleanable
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
 
     private val wasDestroyed = AtomicBoolean(false)
     private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
     override fun destroy() {
         // Only allow a single call to this method.
@@ -7196,7 +7529,7 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
         if (this.wasDestroyed.compareAndSet(false, true)) {
             // This decrement always matches the initial count of 1 given at creation time.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
@@ -7206,7 +7539,7 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
         this.destroy()
     }
 
-    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
         // Check and increment the call counter, to keep the object alive.
         // This needs a compare-and-set retry loop in case of concurrent updates.
         do {
@@ -7218,41 +7551,55 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
                 throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
             }
         } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the pointer being freed concurrently.
+        // Now we can safely do the method call without the handle being freed concurrently.
         try {
-            return block(this.uniffiClonePointer())
+            return block(this.uniffiCloneHandle())
         } finally {
             // This decrement always matches the increment we performed above.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
 
     // Use a static inner class instead of a closure so as not to accidentally
     // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
         override fun run() {
-            pointer?.let { ptr ->
-                uniffiRustCall { status ->
-                    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_free_signalingclient(ptr, status)
-                }
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_privcord_ffi_fn_free_signalingclient(handle, status)
             }
         }
     }
 
-    fun uniffiClonePointer(): Pointer {
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
         return uniffiRustCall() { status ->
-            UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_clone_signalingclient(pointer!!, status)
+            UniffiLib.uniffi_privcord_ffi_fn_clone_signalingclient(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
     override fun `nextTickAt`(): kotlin.Long? {
             return FfiConverterOptionalLong.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_next_tick_at(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_next_tick_at(
+        it,
+        _status)
 }
     }
     )
@@ -7264,10 +7611,11 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
      * How many connections are open (for the connection stage shown to the person).
      */override fun `openLinks`(): kotlin.UInt {
             return FfiConverterUInt.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_open_links(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_open_links(
+        it,
+        _status)
 }
     }
     )
@@ -7280,10 +7628,17 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
      * answer comes later as `PutOk` or `PutFailed` with this `put_id`.
      */override fun `put`(`mailbox`: kotlin.String, `blob`: kotlin.String, `live`: kotlin.Boolean, `ttlSec`: kotlin.UInt, `putId`: kotlin.String, `nowMs`: kotlin.Long): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_put(
-        it, FfiConverterString.lower(`mailbox`),FfiConverterString.lower(`blob`),FfiConverterBoolean.lower(`live`),FfiConverterUInt.lower(`ttlSec`),FfiConverterString.lower(`putId`),FfiConverterLong.lower(`nowMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_put(
+        it,
+        
+        FfiConverterString.lower(`mailbox`),
+        FfiConverterString.lower(`blob`),
+        FfiConverterBoolean.lower(`live`),
+        FfiConverterUInt.lower(`ttlSec`),
+        FfiConverterString.lower(`putId`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )
@@ -7295,10 +7650,13 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
      * Tell the relays a stored item was handled.
      */override fun `remove`(`mailbox`: kotlin.String, `id`: kotlin.String): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_remove(
-        it, FfiConverterString.lower(`mailbox`),FfiConverterString.lower(`id`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_remove(
+        it,
+        
+        FfiConverterString.lower(`mailbox`),
+        FfiConverterString.lower(`id`),_status)
 }
     }
     )
@@ -7310,10 +7668,13 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
      * Anything came from the socket (a pong, a ping): it is alive.
      */override fun `socketAlive`(`url`: kotlin.String, `nowMs`: kotlin.Long)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_socket_alive(
-        it, FfiConverterString.lower(`url`),FfiConverterLong.lower(`nowMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_socket_alive(
+        it,
+        
+        FfiConverterString.lower(`url`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     
@@ -7321,10 +7682,13 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
 
     override fun `socketClosed`(`url`: kotlin.String, `nowMs`: kotlin.Long): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_socket_closed(
-        it, FfiConverterString.lower(`url`),FfiConverterLong.lower(`nowMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_socket_closed(
+        it,
+        
+        FfiConverterString.lower(`url`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )
@@ -7333,10 +7697,14 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
 
     override fun `socketMessage`(`url`: kotlin.String, `text`: kotlin.String, `nowMs`: kotlin.Long): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_socket_message(
-        it, FfiConverterString.lower(`url`),FfiConverterString.lower(`text`),FfiConverterLong.lower(`nowMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_socket_message(
+        it,
+        
+        FfiConverterString.lower(`url`),
+        FfiConverterString.lower(`text`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )
@@ -7345,10 +7713,13 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
 
     override fun `socketOpened`(`url`: kotlin.String, `nowMs`: kotlin.Long): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_socket_opened(
-        it, FfiConverterString.lower(`url`),FfiConverterLong.lower(`nowMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_socket_opened(
+        it,
+        
+        FfiConverterString.lower(`url`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )
@@ -7360,10 +7731,14 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
      * The handshake was answered with an HTTP status (401/403: login refused; 429/503: busy): wait minutes, not seconds.
      */override fun `socketRefused`(`url`: kotlin.String, `status`: kotlin.UShort, `nowMs`: kotlin.Long): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_socket_refused(
-        it, FfiConverterString.lower(`url`),FfiConverterUShort.lower(`status`),FfiConverterLong.lower(`nowMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_socket_refused(
+        it,
+        
+        FfiConverterString.lower(`url`),
+        FfiConverterUShort.lower(`status`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )
@@ -7372,10 +7747,11 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
 
     override fun `status`(): RelayStatus {
             return FfiConverterTypeRelayStatus.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_status(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_status(
+        it,
+        _status)
 }
     }
     )
@@ -7384,10 +7760,11 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
 
     override fun `stop`(): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_stop(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_stop(
+        it,
+        _status)
 }
     }
     )
@@ -7396,10 +7773,13 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
 
     override fun `subscribe`(`mailbox`: kotlin.String, `nowMs`: kotlin.Long): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_subscribe(
-        it, FfiConverterString.lower(`mailbox`),FfiConverterLong.lower(`nowMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_subscribe(
+        it,
+        
+        FfiConverterString.lower(`mailbox`),
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )
@@ -7411,10 +7791,12 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
      * The phone woke up or the network changed: replace every connection now.
      */override fun `suspectAll`(`nowMs`: kotlin.Long): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_suspect_all(
-        it, FfiConverterLong.lower(`nowMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_suspect_all(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )
@@ -7426,10 +7808,12 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
      * Advance due work. Socket callbacks handle new input between deadlines.
      */override fun `tick`(`nowMs`: kotlin.Long): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_tick(
-        it, FfiConverterLong.lower(`nowMs`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_tick(
+        it,
+        
+        FfiConverterLong.lower(`nowMs`),_status)
 }
     }
     )
@@ -7438,10 +7822,12 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
 
     override fun `unsubscribe`(`mailbox`: kotlin.String): SignalingStep {
             return FfiConverterTypeSignalingStep.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_signalingclient_unsubscribe(
-        it, FfiConverterString.lower(`mailbox`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_signalingclient_unsubscribe(
+        it,
+        
+        FfiConverterString.lower(`mailbox`),_status)
 }
     }
     )
@@ -7451,55 +7837,54 @@ open class SignalingClient: Disposable, AutoCloseable, SignalingClientInterface 
     
 
     
+
+
     
+    
+    /**
+     * @suppress
+     */
     companion object
     
 }
 
+
 /**
  * @suppress
  */
-public object FfiConverterTypeSignalingClient: FfiConverter<SignalingClient, Pointer> {
-
-    override fun lower(value: SignalingClient): Pointer {
-        return value.uniffiClonePointer()
+public object FfiConverterTypeSignalingClient: FfiConverter<SignalingClient, Long> {
+    override fun lower(value: SignalingClient): Long {
+        return value.uniffiCloneHandle()
     }
 
-    override fun lift(value: Pointer): SignalingClient {
-        return SignalingClient(value)
+    override fun lift(value: Long): SignalingClient {
+        return SignalingClient(UniffiWithHandle, value)
     }
 
     override fun read(buf: ByteBuffer): SignalingClient {
-        // The Rust code always writes pointers as 8 bytes, and will
-        // fail to compile if they don't fit.
-        return lift(Pointer(buf.getLong()))
+        return lift(buf.getLong())
     }
 
     override fun allocationSize(value: SignalingClient) = 8UL
 
     override fun write(value: SignalingClient, buf: ByteBuffer) {
-        // The Rust code always expects pointers written as 8 bytes,
-        // and will fail to compile if they don't fit.
-        buf.putLong(Pointer.nativeValue(lower(value)))
+        buf.putLong(lower(value))
     }
 }
 
 
-// This template implements a class for working with a Rust struct via a Pointer/Arc<T>
+// This template implements a class for working with a Rust struct via a handle
 // to the live Rust struct on the other side of the FFI.
-//
-// Each instance implements core operations for working with the Rust `Arc<T>` and the
-// Kotlin Pointer to work with the live Rust struct on the other side of the FFI.
 //
 // There's some subtlety here, because we have to be careful not to operate on a Rust
 // struct after it has been dropped, and because we must expose a public API for freeing
 // theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
 //
-//   * Each instance holds an opaque pointer to the underlying Rust struct.
-//     Method calls need to read this pointer from the object's state and pass it in to
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
 //     the Rust FFI.
 //
-//   * When an instance is no longer needed, its pointer should be passed to a
+//   * When an instance is no longer needed, its handle should be passed to a
 //     special destructor function provided by the Rust FFI, which will drop the
 //     underlying Rust struct.
 //
@@ -7524,13 +7909,13 @@ public object FfiConverterTypeSignalingClient: FfiConverter<SignalingClient, Poi
 //      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
 //         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
 //
-// If we try to implement this with mutual exclusion on access to the pointer, there is the
+// If we try to implement this with mutual exclusion on access to the handle, there is the
 // possibility of a race between a method call and a concurrent call to `destroy`:
 //
-//    * Thread A starts a method call, reads the value of the pointer, but is interrupted
-//      before it can pass the pointer over the FFI to Rust.
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
 //    * Thread B calls `destroy` and frees the underlying Rust struct.
-//    * Thread A resumes, passing the already-read pointer value to Rust and triggering
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
 //      a use-after-free.
 //
 // One possible solution would be to use a `ReadWriteLock`, with each method call taking
@@ -7623,29 +8008,41 @@ public interface TransportCallbacks {
 /**
  * Sends a text frame to a peer over whatever link is up. Returns false if it cannot.
  */
-open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks {
+open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
+{
 
-    constructor(pointer: Pointer) {
-        this.pointer = pointer
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
     }
 
     /**
+     * @suppress
+     *
      * This constructor can be used to instantiate a fake object. Only used for tests. Any
      * attempt to actually use an object constructed this way will fail as there is no
      * connected Rust object.
      */
     @Suppress("UNUSED_PARAMETER")
-    constructor(noPointer: NoPointer) {
-        this.pointer = null
-        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(pointer))
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
     }
 
-    protected val pointer: Pointer?
-    protected val cleanable: UniffiCleaner.Cleanable
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
 
     private val wasDestroyed = AtomicBoolean(false)
     private val callCounter = AtomicLong(1)
+
+    /**
+     * Whether the current object has been destroyed and its reference is gone in the Rust side.
+     */
+    val uniffiIsDestroyed: Boolean get() = wasDestroyed.get()
 
     override fun destroy() {
         // Only allow a single call to this method.
@@ -7653,7 +8050,7 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
         if (this.wasDestroyed.compareAndSet(false, true)) {
             // This decrement always matches the initial count of 1 given at creation time.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
@@ -7663,7 +8060,7 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
         this.destroy()
     }
 
-    internal inline fun <R> callWithPointer(block: (ptr: Pointer) -> R): R {
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
         // Check and increment the call counter, to keep the object alive.
         // This needs a compare-and-set retry loop in case of concurrent updates.
         do {
@@ -7675,41 +8072,57 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
                 throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
             }
         } while (! this.callCounter.compareAndSet(c, c + 1L))
-        // Now we can safely do the method call without the pointer being freed concurrently.
+        // Now we can safely do the method call without the handle being freed concurrently.
         try {
-            return block(this.uniffiClonePointer())
+            return block(this.uniffiCloneHandle())
         } finally {
             // This decrement always matches the increment we performed above.
             if (this.callCounter.decrementAndGet() == 0L) {
-                cleanable.clean()
+                cleanable?.clean()
             }
         }
     }
 
     // Use a static inner class instead of a closure so as not to accidentally
     // capture `this` as part of the cleanable's action.
-    private class UniffiCleanAction(private val pointer: Pointer?) : Runnable {
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
         override fun run() {
-            pointer?.let { ptr ->
-                uniffiRustCall { status ->
-                    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_free_transportcallbacks(ptr, status)
-                }
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_privcord_ffi_fn_free_transportcallbacks(handle, status)
             }
         }
     }
 
-    fun uniffiClonePointer(): Pointer {
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
         return uniffiRustCall() { status ->
-            UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_clone_transportcallbacks(pointer!!, status)
+            UniffiLib.uniffi_privcord_ffi_fn_clone_transportcallbacks(handle, status).also {
+                // Use a reachability fence to ensure this object isn't finalized while `handle` is
+                // "in-flight" to the Rust side of things.  Otherwise, it's possible that the GC could
+                // finalize this object and free the handle before Rust can clone it.
+                java.lang.ref.Reference.reachabilityFence(this)
+            }
         }
     }
 
     override fun `send`(`peer`: kotlin.String, `frame`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_transportcallbacks_send(
-        it, FfiConverterString.lower(`peer`),FfiConverterString.lower(`frame`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_transportcallbacks_send(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterString.lower(`frame`),_status)
 }
     }
     )
@@ -7721,10 +8134,13 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
      * Send a frame to a Bluetooth mesh neighbour (not a contact). Returns false if the link is gone.
      */override fun `sendRaw`(`link`: kotlin.String, `frame`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_transportcallbacks_send_raw(
-        it, FfiConverterString.lower(`link`),FfiConverterString.lower(`frame`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_transportcallbacks_send_raw(
+        it,
+        
+        FfiConverterString.lower(`link`),
+        FfiConverterString.lower(`frame`),_status)
 }
     }
     )
@@ -7736,10 +8152,12 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
      * The engine decided this link is dead (nothing heard for 14 s): close it so it can be dialed again.
      */override fun `close`(`peer`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_transportcallbacks_close(
-        it, FfiConverterString.lower(`peer`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_transportcallbacks_close(
+        it,
+        
+        FfiConverterString.lower(`peer`),_status)
 }
     }
     
@@ -7750,10 +8168,11 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
      * Is a signaling service (relay or Nostr) configured?
      */override fun `signalAvailable`(): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_transportcallbacks_signal_available(
-        it, _status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_transportcallbacks_signal_available(
+        it,
+        _status)
 }
     }
     )
@@ -7765,10 +8184,12 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
      * Listen on a mailbox. Blobs that arrive go back through `signal_blob`.
      */override fun `signalSubscribe`(`mailbox`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_transportcallbacks_signal_subscribe(
-        it, FfiConverterString.lower(`mailbox`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_transportcallbacks_signal_subscribe(
+        it,
+        
+        FfiConverterString.lower(`mailbox`),_status)
 }
     }
     )
@@ -7777,10 +8198,12 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
 
     override fun `signalUnsubscribe`(`mailbox`: kotlin.String)
         = 
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_transportcallbacks_signal_unsubscribe(
-        it, FfiConverterString.lower(`mailbox`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_transportcallbacks_signal_unsubscribe(
+        it,
+        
+        FfiConverterString.lower(`mailbox`),_status)
 }
     }
     
@@ -7791,10 +8214,15 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
      * Publish an encoded sealed blob. True if at least one service took it.
      */override fun `signalPut`(`mailbox`: kotlin.String, `blob`: kotlin.String, `kind`: SignalKind, `ttlSec`: kotlin.UInt): kotlin.Boolean {
             return FfiConverterBoolean.lift(
-    callWithPointer {
+    callWithHandle {
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_method_transportcallbacks_signal_put(
-        it, FfiConverterString.lower(`mailbox`),FfiConverterString.lower(`blob`),FfiConverterTypeSignalKind.lower(`kind`),FfiConverterUInt.lower(`ttlSec`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_method_transportcallbacks_signal_put(
+        it,
+        
+        FfiConverterString.lower(`mailbox`),
+        FfiConverterString.lower(`blob`),
+        FfiConverterTypeSignalKind.lower(`kind`),
+        FfiConverterUInt.lower(`ttlSec`),_status)
 }
     }
     )
@@ -7804,10 +8232,17 @@ open class TransportCallbacksImpl: Disposable, AutoCloseable, TransportCallbacks
     
 
     
+
+
     
+    
+    /**
+     * @suppress
+     */
     companion object
     
 }
+
 
 
 // Put the implementation in an object so we don't pollute the top-level namespace
@@ -7907,7 +8342,15 @@ internal object uniffiCallbackInterfaceTransportCallbacks {
         }
     }
 
+    internal object uniffiClone: UniffiCallbackInterfaceClone {
+        override fun callback(handle: Long): Long {
+            return FfiConverterTypeTransportCallbacks.handleMap.clone(handle)
+        }
+    }
+
     internal var vtable = UniffiVTableCallbackInterfaceTransportCallbacks.UniffiByValue(
+        uniffiFree,
+        uniffiClone,
         `send`,
         `sendRaw`,
         `close`,
@@ -7915,7 +8358,6 @@ internal object uniffiCallbackInterfaceTransportCallbacks {
         `signalSubscribe`,
         `signalUnsubscribe`,
         `signalPut`,
-        uniffiFree,
     )
 
     // Registers the foreign callback with the Rust side.
@@ -7928,38 +8370,53 @@ internal object uniffiCallbackInterfaceTransportCallbacks {
 /**
  * @suppress
  */
-public object FfiConverterTypeTransportCallbacks: FfiConverter<TransportCallbacks, Pointer> {
+public object FfiConverterTypeTransportCallbacks: FfiConverter<TransportCallbacks, Long> {
     internal val handleMap = UniffiHandleMap<TransportCallbacks>()
 
-    override fun lower(value: TransportCallbacks): Pointer {
-        return Pointer(handleMap.insert(value))
+    override fun lower(value: TransportCallbacks): Long {
+        if (value is TransportCallbacksImpl) {
+             // Rust-implemented object.  Clone the handle and return it
+            return value.uniffiCloneHandle()
+         } else {
+            // Kotlin object, generate a new vtable handle and return that.
+            return handleMap.insert(value)
+         }
     }
 
-    override fun lift(value: Pointer): TransportCallbacks {
-        return TransportCallbacksImpl(value)
+    override fun lift(value: Long): TransportCallbacks {
+        if ((value and 1.toLong()) == 0.toLong()) {
+            // Rust-generated handle, construct a new class that uses the handle to implement the
+            // interface
+            return TransportCallbacksImpl(UniffiWithHandle, value)
+        } else {
+            // Kotlin-generated handle, get the object from the handle map
+            return handleMap.remove(value)
+        }
     }
 
     override fun read(buf: ByteBuffer): TransportCallbacks {
-        // The Rust code always writes pointers as 8 bytes, and will
-        // fail to compile if they don't fit.
-        return lift(Pointer(buf.getLong()))
+        return lift(buf.getLong())
     }
 
     override fun allocationSize(value: TransportCallbacks) = 8UL
 
     override fun write(value: TransportCallbacks, buf: ByteBuffer) {
-        // The Rust code always expects pointers written as 8 bytes,
-        // and will fail to compile if they don't fit.
-        buf.putLong(Pointer.nativeValue(lower(value)))
+        buf.putLong(lower(value))
     }
 }
 
 
 
 data class AnswerDto (
-    var `uid`: kotlin.String, 
+    var `uid`: kotlin.String
+    , 
     var `status`: AnswerState
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -7992,10 +8449,17 @@ public object FfiConverterTypeAnswerDto: FfiConverterRustBuffer<AnswerDto> {
  * What may run in the background (`privcord_domain::background`).
  */
 data class BackgroundPlanDto (
-    var `internetSync`: kotlin.Boolean, 
-    var `bulk`: kotlin.Boolean, 
+    var `internetSync`: kotlin.Boolean
+    , 
+    var `bulk`: kotlin.Boolean
+    , 
     var `bleScan`: BleScanDto
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8028,9 +8492,15 @@ public object FfiConverterTypeBackgroundPlanDto: FfiConverterRustBuffer<Backgrou
 
 
 data class ChannelPersonDto (
-    var `uid`: kotlin.String, 
+    var `uid`: kotlin.String
+    , 
     var `name`: kotlin.String
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8063,9 +8533,15 @@ public object FfiConverterTypeChannelPersonDto: FfiConverterRustBuffer<ChannelPe
  * Updated chat previews and the selected chat's message window, with revisions for unchanged conversations.
  */
 data class ChatWindowDto (
-    var `snapshot`: SnapshotDto, 
+    var `snapshot`: SnapshotDto
+    , 
     var `versions`: Map<kotlin.String, kotlin.ULong>
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8095,30 +8571,45 @@ public object FfiConverterTypeChatWindowDto: FfiConverterRustBuffer<ChatWindowDt
 
 
 data class ContactDto (
-    var `uid`: kotlin.String, 
-    var `name`: kotlin.String?, 
+    var `uid`: kotlin.String
+    , 
+    var `name`: kotlin.String?
+    , 
     /**
      * What to show: their name, or "Friend" and the start of their id.
      */
-    var `displayName`: kotlin.String, 
+    var `displayName`: kotlin.String
+    , 
     /**
      * Who introduced them, if they came through a group.
      */
-    var `introducedBy`: kotlin.String?, 
-    var `verified`: kotlin.Boolean, 
-    var `checked`: kotlin.Boolean, 
-    var `safetyNumber`: kotlin.String, 
-    var `link`: LinkState, 
-    var `canMessage`: kotlin.Boolean, 
+    var `introducedBy`: kotlin.String?
+    , 
+    var `verified`: kotlin.Boolean
+    , 
+    var `checked`: kotlin.Boolean
+    , 
+    var `safetyNumber`: kotlin.String
+    , 
+    var `link`: LinkState
+    , 
+    var `canMessage`: kotlin.Boolean
+    , 
     /**
      * We added them from their card and they have not added us back yet.
      */
-    var `awaitingAcceptance`: kotlin.Boolean, 
+    var `awaitingAcceptance`: kotlin.Boolean
+    , 
     /**
      * We asked this group member to chat and wait for their answer (up to a week).
      */
     var `chatRequested`: kotlin.Boolean
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8175,17 +8666,25 @@ public object FfiConverterTypeContactDto: FfiConverterRustBuffer<ContactDto> {
 
 
 data class ConversationDto (
-    var `id`: kotlin.String, 
-    var `messages`: List<MessageDto>, 
+    var `id`: kotlin.String
+    , 
+    var `messages`: List<MessageDto>
+    , 
     /**
      * The newest message as the chat list shows it (the text, "Message deleted", or a paperclip and a file name).
      */
-    var `last`: LastMessageDto?, 
+    var `last`: LastMessageDto?
+    , 
     /**
      * Messages from others you have not read.
      */
     var `unread`: kotlin.UInt
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8224,31 +8723,47 @@ public object FfiConverterTypeConversationDto: FfiConverterRustBuffer<Conversati
  * One device of the account.
  */
 data class DeviceDto (
-    var `id`: kotlin.String, 
-    var `name`: kotlin.String, 
-    var `addedAt`: kotlin.Long, 
-    var `thisDevice`: kotlin.Boolean, 
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `addedAt`: kotlin.Long
+    , 
+    var `thisDevice`: kotlin.Boolean
+    , 
     /**
      * When it last wrote anything this device has (milliseconds), if ever.
      */
-    var `lastSeen`: kotlin.Long?, 
+    var `lastSeen`: kotlin.Long?
+    , 
     /**
      * Whether both devices reported the same durably applied chat history, if checked.
      */
-    var `syncConfirmed`: kotlin.Boolean?, 
-    var `mediaSyncEnabled`: kotlin.Boolean?, 
-    var `mediaPendingFiles`: kotlin.Long?, 
-    var `mediaPendingBytes`: kotlin.Long?, 
-    var `mediaReportedAt`: kotlin.Long?, 
+    var `syncConfirmed`: kotlin.Boolean?
+    , 
+    var `mediaSyncEnabled`: kotlin.Boolean?
+    , 
+    var `mediaPendingFiles`: kotlin.Long?
+    , 
+    var `mediaPendingBytes`: kotlin.Long?
+    , 
+    var `mediaReportedAt`: kotlin.Long?
+    , 
     /**
      * Not heard from for 90 days: offer "Remove or reconnect".
      */
-    var `stale`: kotlin.Boolean, 
+    var `stale`: kotlin.Boolean
+    , 
     /**
      * A removal was asked for: when it takes effect (milliseconds), unless taken back.
      */
     var `removalAt`: kotlin.Long?
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8314,13 +8829,23 @@ data class DeviceStateDto (
     /**
      * 0–100, or none for a device with no battery.
      */
-    var `batteryPercent`: kotlin.UByte?, 
-    var `charging`: kotlin.Boolean, 
-    var `network`: NetworkKindDto, 
-    var `dataSaver`: kotlin.Boolean, 
-    var `powerSaver`: kotlin.Boolean, 
+    var `batteryPercent`: kotlin.UByte?
+    , 
+    var `charging`: kotlin.Boolean
+    , 
+    var `network`: NetworkKindDto
+    , 
+    var `dataSaver`: kotlin.Boolean
+    , 
+    var `powerSaver`: kotlin.Boolean
+    , 
     var `foreground`: kotlin.Boolean
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8362,10 +8887,17 @@ public object FfiConverterTypeDeviceStateDto: FfiConverterRustBuffer<DeviceState
 
 
 data class FileDto (
-    var `name`: kotlin.String, 
-    var `mime`: kotlin.String, 
+    var `name`: kotlin.String
+    , 
+    var `mime`: kotlin.String
+    , 
     var `data`: kotlin.ByteArray
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8398,18 +8930,30 @@ public object FfiConverterTypeFileDto: FfiConverterRustBuffer<FileDto> {
 
 
 data class GroupDto (
-    var `id`: kotlin.String, 
-    var `name`: kotlin.String, 
-    var `createdBy`: kotlin.String, 
-    var `members`: List<GroupMemberDto>, 
-    var `amAdmin`: kotlin.Boolean, 
-    var `full`: kotlin.Boolean, 
-    var `maxMembers`: kotlin.UInt, 
+    var `id`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `createdBy`: kotlin.String
+    , 
+    var `members`: List<GroupMemberDto>
+    , 
+    var `amAdmin`: kotlin.Boolean
+    , 
+    var `full`: kotlin.Boolean
+    , 
+    var `maxMembers`: kotlin.UInt
+    , 
     /**
      * How many of the other members are connected right now.
      */
     var `connected`: kotlin.UInt
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8457,9 +9001,15 @@ public object FfiConverterTypeGroupDto: FfiConverterRustBuffer<GroupDto> {
 
 
 data class GroupMemberDto (
-    var `uid`: kotlin.String, 
+    var `uid`: kotlin.String
+    , 
     var `admin`: kotlin.Boolean
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8492,18 +9042,30 @@ public object FfiConverterTypeGroupMemberDto: FfiConverterRustBuffer<GroupMember
  * What was brought over and why anything was left behind.
  */
 data class ImportSummary (
-    var `alreadyDone`: kotlin.Boolean, 
-    var `contacts`: kotlin.ULong, 
-    var `groups`: kotlin.ULong, 
-    var `channels`: kotlin.ULong, 
-    var `messages`: kotlin.ULong, 
-    var `files`: kotlin.ULong, 
-    var `unsent`: kotlin.ULong, 
+    var `alreadyDone`: kotlin.Boolean
+    , 
+    var `contacts`: kotlin.ULong
+    , 
+    var `groups`: kotlin.ULong
+    , 
+    var `channels`: kotlin.ULong
+    , 
+    var `messages`: kotlin.ULong
+    , 
+    var `files`: kotlin.ULong
+    , 
+    var `unsent`: kotlin.ULong
+    , 
     /**
      * Reason code and how many, for everything that did not come over.
      */
     var `skipped`: List<SkippedCount>
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8551,9 +9113,15 @@ public object FfiConverterTypeImportSummary: FfiConverterRustBuffer<ImportSummar
 
 
 data class InviteDto (
-    var `words`: kotlin.String, 
+    var `words`: kotlin.String
+    , 
     var `expiresAt`: kotlin.Long
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8589,13 +9157,20 @@ data class LanPeerDto (
     /**
      * Its address: pass it to `link_up` (path `DirectLan`, kind `Open`) and `frame_received` for this connection.
      */
-    var `address`: kotlin.String, 
-    var `port`: kotlin.UShort, 
+    var `address`: kotlin.String
+    , 
+    var `port`: kotlin.UShort
+    , 
     /**
      * Whether this side opens the connection.
      */
     var `initiator`: kotlin.Boolean
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8628,11 +9203,19 @@ public object FfiConverterTypeLanPeerDto: FfiConverterRustBuffer<LanPeerDto> {
 
 
 data class LastMessageDto (
-    var `text`: kotlin.String, 
-    var `at`: kotlin.Long, 
-    var `own`: kotlin.Boolean, 
+    var `text`: kotlin.String
+    , 
+    var `at`: kotlin.Long
+    , 
+    var `own`: kotlin.Boolean
+    , 
     var `sender`: kotlin.String
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8671,17 +9254,25 @@ public object FfiConverterTypeLastMessageDto: FfiConverterRustBuffer<LastMessage
  * A group from before protocol v2: its name and who was in it (their names, for friends who are still friends).
  */
 data class LegacyGroupDto (
-    var `oldId`: kotlin.String, 
-    var `name`: kotlin.String, 
+    var `oldId`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
     /**
      * Friends who will be in it again.
      */
-    var `members`: List<kotlin.String>, 
+    var `members`: List<kotlin.String>
+    , 
     /**
      * People who were in it but are not friends any more (they cannot be added back from here).
      */
     var `missing`: kotlin.UInt
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8717,35 +9308,52 @@ public object FfiConverterTypeLegacyGroupDto: FfiConverterRustBuffer<LegacyGroup
 
 
 data class MessageDto (
-    var `id`: kotlin.String, 
-    var `sender`: kotlin.String, 
-    var `text`: kotlin.String, 
-    var `createdAt`: kotlin.Long, 
-    var `delivery`: Delivery, 
-    var `replyTo`: kotlin.String?, 
+    var `id`: kotlin.String
+    , 
+    var `sender`: kotlin.String
+    , 
+    var `text`: kotlin.String
+    , 
+    var `createdAt`: kotlin.Long
+    , 
+    var `delivery`: Delivery
+    , 
+    var `replyTo`: kotlin.String?
+    , 
     /**
      * A file message: `text` is the file's name and `load_file` returns its bytes.
      */
-    var `isFile`: kotlin.Boolean, 
+    var `isFile`: kotlin.Boolean
+    , 
     /**
      * A file message: its type (for example `image/jpeg`) and size in bytes, so the chat can show a preview and a size.
      */
-    var `fileMime`: kotlin.String, 
-    var `fileSize`: kotlin.ULong, 
+    var `fileMime`: kotlin.String
+    , 
+    var `fileSize`: kotlin.ULong
+    , 
     /**
      * Deleted for everyone: show it as removed (there is no text).
      */
-    var `deleted`: kotlin.Boolean, 
+    var `deleted`: kotlin.Boolean
+    , 
     /**
      * Reactions in the fixed emoji order: how many, and whether you reacted.
      */
-    var `reactions`: List<ReactionChipDto>, 
+    var `reactions`: List<ReactionChipDto>
+    , 
     /**
      * Your own message: how many people it has still to reach, and how many it is for (0 and 0 once delivered).
      */
-    var `pending`: kotlin.UInt, 
+    var `pending`: kotlin.UInt
+    , 
     var `total`: kotlin.UInt
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8811,12 +9419,18 @@ public object FfiConverterTypeMessageDto: FfiConverterRustBuffer<MessageDto> {
  * A page of one chat's history, oldest first.
  */
 data class MessagePageDto (
-    var `messages`: List<MessageDto>, 
+    var `messages`: List<MessageDto>
+    , 
     /**
      * Messages older than the first of these are still to load.
      */
     var `more`: kotlin.Boolean
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8846,9 +9460,15 @@ public object FfiConverterTypeMessagePageDto: FfiConverterRustBuffer<MessagePage
 
 
 data class OlderDto (
-    var `conversation`: kotlin.String, 
+    var `conversation`: kotlin.String
+    , 
     var `count`: kotlin.ULong
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8881,11 +9501,19 @@ public object FfiConverterTypeOlderDto: FfiConverterRustBuffer<OlderDto> {
  * What a person sees before saving a friend.
  */
 data class PreviewDto (
-    var `uid`: kotlin.String, 
-    var `name`: kotlin.String, 
-    var `safetyNumber`: kotlin.String, 
+    var `uid`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `safetyNumber`: kotlin.String
+    , 
     var `already`: kotlin.Boolean
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8921,10 +9549,17 @@ public object FfiConverterTypePreviewDto: FfiConverterRustBuffer<PreviewDto> {
 
 
 data class ReactionChipDto (
-    var `emoji`: kotlin.String, 
-    var `count`: kotlin.UInt, 
+    var `emoji`: kotlin.String
+    , 
+    var `count`: kotlin.UInt
+    , 
     var `mine`: kotlin.Boolean
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -8957,14 +9592,22 @@ public object FfiConverterTypeReactionChipDto: FfiConverterRustBuffer<ReactionCh
 
 
 data class RequestDto (
-    var `uid`: kotlin.String, 
-    var `name`: kotlin.String, 
-    var `safetyNumber`: kotlin.String, 
+    var `uid`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    var `safetyNumber`: kotlin.String
+    , 
     /**
      * They are in a group with us.
      */
     var `inGroup`: kotlin.Boolean
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9000,10 +9643,17 @@ public object FfiConverterTypeRequestDto: FfiConverterRustBuffer<RequestDto> {
 
 
 data class RestoreDto (
-    var `friends`: kotlin.ULong, 
-    var `groups`: kotlin.ULong, 
+    var `friends`: kotlin.ULong
+    , 
+    var `groups`: kotlin.ULong
+    , 
     var `messages`: kotlin.ULong
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9039,9 +9689,15 @@ public object FfiConverterTypeRestoreDto: FfiConverterRustBuffer<RestoreDto> {
  * A file written out to a path: what it is called and what type it is.
  */
 data class SavedFileDto (
-    var `name`: kotlin.String, 
+    var `name`: kotlin.String
+    , 
     var `mime`: kotlin.String
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9074,18 +9730,27 @@ public object FfiConverterTypeSavedFileDto: FfiConverterRustBuffer<SavedFileDto>
  * A message written for later on this device.
  */
 data class ScheduledDto (
-    var `id`: kotlin.String, 
+    var `id`: kotlin.String
+    , 
     /**
      * A friend's uid, or a group's id.
      */
-    var `target`: kotlin.String, 
-    var `group`: kotlin.Boolean, 
-    var `text`: kotlin.String, 
+    var `target`: kotlin.String
+    , 
+    var `group`: kotlin.Boolean
+    , 
+    var `text`: kotlin.String
+    , 
     /**
      * When it goes out (milliseconds).
      */
     var `at`: kotlin.Long
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9124,12 +9789,21 @@ public object FfiConverterTypeScheduledDto: FfiConverterRustBuffer<ScheduledDto>
 
 
 data class SearchHitDto (
-    var `messageId`: kotlin.String, 
-    var `conversation`: kotlin.String, 
-    var `sender`: kotlin.String, 
-    var `text`: kotlin.String, 
+    var `messageId`: kotlin.String
+    , 
+    var `conversation`: kotlin.String
+    , 
+    var `sender`: kotlin.String
+    , 
+    var `text`: kotlin.String
+    , 
     var `at`: kotlin.Long
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9171,9 +9845,15 @@ public object FfiConverterTypeSearchHitDto: FfiConverterRustBuffer<SearchHitDto>
  * One call's result: sockets to drive, and news.
  */
 data class SignalingStep (
-    var `actions`: List<SocketAction>, 
+    var `actions`: List<SocketAction>
+    , 
     var `news`: List<SignalingNews>
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9203,9 +9883,15 @@ public object FfiConverterTypeSignalingStep: FfiConverterRustBuffer<SignalingSte
 
 
 data class SkippedCount (
-    var `reason`: kotlin.String, 
+    var `reason`: kotlin.String
+    , 
     var `count`: kotlin.ULong
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9235,48 +9921,72 @@ public object FfiConverterTypeSkippedCount: FfiConverterRustBuffer<SkippedCount>
 
 
 data class SnapshotDto (
-    var `seq`: kotlin.ULong, 
-    var `ownUid`: kotlin.String?, 
-    var `contacts`: List<ContactDto>, 
-    var `conversations`: List<ConversationDto>, 
-    var `groups`: List<GroupDto>, 
-    var `channels`: List<kotlin.String>, 
+    var `seq`: kotlin.ULong
+    , 
+    var `ownUid`: kotlin.String?
+    , 
+    var `contacts`: List<ContactDto>
+    , 
+    var `conversations`: List<ConversationDto>
+    , 
+    var `groups`: List<GroupDto>
+    , 
+    var `channels`: List<kotlin.String>
+    , 
     /**
      * People whose channel messages you hid.
      */
-    var `muted`: List<kotlin.String>, 
-    var `invite`: InviteDto?, 
-    var `requests`: List<RequestDto>, 
-    var `answer`: AnswerDto?, 
-    var `lookupPending`: kotlin.Boolean, 
-    var `queued`: kotlin.ULong, 
+    var `muted`: List<kotlin.String>
+    , 
+    var `invite`: InviteDto?
+    , 
+    var `requests`: List<RequestDto>
+    , 
+    var `answer`: AnswerDto?
+    , 
+    var `lookupPending`: kotlin.Boolean
+    , 
+    var `queued`: kotlin.ULong
+    , 
     /**
      * The name each person gave in a public channel (they are not contacts).
      */
-    var `channelPeople`: List<ChannelPersonDto>, 
+    var `channelPeople`: List<ChannelPersonDto>
+    , 
     /**
      * Groups from before protocol v2 that can be made again with one tap.
      */
-    var `legacyGroups`: List<LegacyGroupDto>, 
+    var `legacyGroups`: List<LegacyGroupDto>
+    , 
     /**
      * The account's devices, this one included.
      */
-    var `devices`: List<DeviceDto>, 
+    var `devices`: List<DeviceDto>
+    , 
     /**
      * Whether this install holds the account key (it can link other devices and change groups).
      */
-    var `holdsAccountKey`: kotlin.Boolean, 
+    var `holdsAccountKey`: kotlin.Boolean
+    , 
     /**
      * Items from other devices of the account that could not be recovered.
      */
-    var `syncLost`: kotlin.ULong, 
-    var `scheduled`: List<ScheduledDto>, 
-    var `usage`: UsageDto, 
+    var `syncLost`: kotlin.ULong
+    , 
+    var `scheduled`: List<ScheduledDto>
+    , 
+    var `usage`: UsageDto
+    , 
     /**
      * Chats whose older messages a windowed snapshot left out, and how many (`messages_before` loads them).
      */
     var `older`: List<OlderDto>
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9363,12 +10073,21 @@ public object FfiConverterTypeSnapshotDto: FfiConverterRustBuffer<SnapshotDto> {
  * What this device holds (the usage screen).
  */
 data class UsageDto (
-    var `messages`: kotlin.ULong, 
-    var `files`: kotlin.ULong, 
-    var `fileBytes`: kotlin.ULong, 
-    var `contacts`: kotlin.ULong, 
+    var `messages`: kotlin.ULong
+    , 
+    var `files`: kotlin.ULong
+    , 
+    var `fileBytes`: kotlin.ULong
+    , 
+    var `contacts`: kotlin.ULong
+    , 
     var `syncEntries`: kotlin.ULong
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9410,14 +10129,25 @@ public object FfiConverterTypeUsageDto: FfiConverterRustBuffer<UsageDto> {
  * The truthful result of an emergency deletion. Show exactly this, never a false "complete".
  */
 data class WipeReportDto (
-    var `application`: kotlin.Boolean, 
-    var `steps`: List<WipeStepDto>, 
-    var `complete`: kotlin.Boolean, 
-    var `partial`: kotlin.Boolean, 
-    var `failedStepIds`: List<kotlin.String>, 
-    var `skippedStepIds`: List<kotlin.String>, 
+    var `application`: kotlin.Boolean
+    , 
+    var `steps`: List<WipeStepDto>
+    , 
+    var `complete`: kotlin.Boolean
+    , 
+    var `partial`: kotlin.Boolean
+    , 
+    var `failedStepIds`: List<kotlin.String>
+    , 
+    var `skippedStepIds`: List<kotlin.String>
+    , 
     var `finished`: kotlin.Boolean
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9462,10 +10192,17 @@ public object FfiConverterTypeWipeReportDto: FfiConverterRustBuffer<WipeReportDt
 
 
 data class WipeStepDto (
-    var `stepId`: kotlin.String, 
-    var `status`: WipeStatus, 
+    var `stepId`: kotlin.String
+    , 
+    var `status`: WipeStatus
+    , 
     var `details`: kotlin.String?
-) {
+    
+){
+    
+
+    
+
     
     companion object
 }
@@ -9502,6 +10239,10 @@ enum class AnswerState {
     
     SENT,
     FAILED;
+
+    
+
+
     companion object
 }
 
@@ -9536,6 +10277,10 @@ enum class BleScanDto {
     OFF,
     LOW_POWER,
     BALANCED;
+
+    
+
+
     companion object
 }
 
@@ -9567,7 +10312,11 @@ public object FfiConverterTypeBleScanDto: FfiConverterRustBuffer<BleScanDto> {
 sealed class DatabaseKeyRead {
     
     data class Found(
-        val `key`: kotlin.ByteArray) : DatabaseKeyRead() {
+        val `key`: kotlin.ByteArray) : DatabaseKeyRead()
+        
+    {
+        
+
         companion object
     }
     
@@ -9585,6 +10334,11 @@ sealed class DatabaseKeyRead {
     
 
     
+
+    
+    
+
+
     companion object
 }
 
@@ -9603,7 +10357,7 @@ public object FfiConverterTypeDatabaseKeyRead : FfiConverterRustBuffer<DatabaseK
         }
     }
 
-    override fun allocationSize(value: DatabaseKeyRead) = when(value) {
+    override fun allocationSize(value: DatabaseKeyRead): ULong = when(value) {
         is DatabaseKeyRead.Found -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
@@ -9656,6 +10410,10 @@ enum class Delivery {
     DELIVERED,
     READ,
     FAILED;
+
+    
+
+
     companion object
 }
 
@@ -9690,31 +10448,51 @@ sealed class EventDto {
     
     
     data class ContactAdded(
-        val `uid`: kotlin.String) : EventDto() {
+        val `uid`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
     data class MessageAdded(
         val `conversation`: kotlin.String, 
         val `messageId`: kotlin.String, 
-        val `own`: kotlin.Boolean) : EventDto() {
+        val `own`: kotlin.Boolean) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
     data class MessageStatusChanged(
         val `messageId`: kotlin.String, 
-        val `delivery`: Delivery) : EventDto() {
+        val `delivery`: uniffi.privcord_ffi.Delivery) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
     data class MessageRefused(
-        val `messageId`: kotlin.String) : EventDto() {
+        val `messageId`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
     data class PeerStateChanged(
         val `peer`: kotlin.String, 
-        val `link`: LinkState) : EventDto() {
+        val `link`: uniffi.privcord_ffi.LinkState) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9722,7 +10500,11 @@ sealed class EventDto {
      * This reader fell behind; ask for a snapshot.
      */
     data class GroupChanged(
-        val `groupId`: kotlin.String) : EventDto() {
+        val `groupId`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9730,7 +10512,11 @@ sealed class EventDto {
     
     
     data class InviteRequest(
-        val `uid`: kotlin.String) : EventDto() {
+        val `uid`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9738,7 +10524,11 @@ sealed class EventDto {
         val `uid`: kotlin.String, 
         val `name`: kotlin.String, 
         val `safetyNumber`: kotlin.String, 
-        val `already`: kotlin.Boolean) : EventDto() {
+        val `already`: kotlin.Boolean) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9749,7 +10539,11 @@ sealed class EventDto {
     
     
     data class ContactRemoved(
-        val `uid`: kotlin.String) : EventDto() {
+        val `uid`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9758,7 +10552,11 @@ sealed class EventDto {
      */
     data class DialRequested(
         val `peer`: kotlin.String, 
-        val `initiator`: kotlin.Boolean) : EventDto() {
+        val `initiator`: kotlin.Boolean) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9767,8 +10565,12 @@ sealed class EventDto {
      */
     data class SignalReceived(
         val `peer`: kotlin.String, 
-        val `kind`: SignalKindDto, 
-        val `sdp`: kotlin.String?) : EventDto() {
+        val `kind`: uniffi.privcord_ffi.SignalKindDto, 
+        val `sdp`: kotlin.String?) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9776,7 +10578,11 @@ sealed class EventDto {
      * A message's reactions or its deleted mark changed.
      */
     data class MessageChanged(
-        val `messageId`: kotlin.String) : EventDto() {
+        val `messageId`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9784,7 +10590,11 @@ sealed class EventDto {
      * A message was removed from this device.
      */
     data class MessageRemoved(
-        val `messageId`: kotlin.String) : EventDto() {
+        val `messageId`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9804,7 +10614,11 @@ sealed class EventDto {
     data class DeviceLink(
         val `stage`: kotlin.String, 
         val `code`: kotlin.String?, 
-        val `name`: kotlin.String?) : EventDto() {
+        val `name`: kotlin.String?) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9813,7 +10627,11 @@ sealed class EventDto {
      */
     data class FileProgress(
         val `messageId`: kotlin.String, 
-        val `percent`: kotlin.UInt) : EventDto() {
+        val `percent`: kotlin.UInt) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9828,7 +10646,11 @@ sealed class EventDto {
      */
     data class FileTurnedAway(
         val `name`: kotlin.String, 
-        val `size`: kotlin.ULong) : EventDto() {
+        val `size`: kotlin.ULong) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9843,7 +10665,11 @@ sealed class EventDto {
         val `sender`: kotlin.String, 
         val `messageId`: kotlin.String, 
         val `name`: kotlin.String, 
-        val `size`: kotlin.ULong) : EventDto() {
+        val `size`: kotlin.ULong) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9853,7 +10679,11 @@ sealed class EventDto {
     data class FileQueued(
         val `peer`: kotlin.String, 
         val `messageId`: kotlin.String, 
-        val `frames`: kotlin.UInt) : EventDto() {
+        val `frames`: kotlin.UInt) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9864,7 +10694,11 @@ sealed class EventDto {
     
     
     data class Lagged(
-        val `missed`: kotlin.ULong) : EventDto() {
+        val `missed`: kotlin.ULong) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9875,7 +10709,11 @@ sealed class EventDto {
      * A peer said it supports linked play (binary game channels).
      */
     data class GameCaps(
-        val `peer`: kotlin.String) : EventDto() {
+        val `peer`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9883,7 +10721,11 @@ sealed class EventDto {
      * We must create the game channels on the live connection and renegotiate.
      */
     data class GameRenegotiationRequested(
-        val `peer`: kotlin.String) : EventDto() {
+        val `peer`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9891,7 +10733,11 @@ sealed class EventDto {
      * Both binary game channels to this peer are open and keyed.
      */
     data class GameReady(
-        val `peer`: kotlin.String) : EventDto() {
+        val `peer`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9900,7 +10746,11 @@ sealed class EventDto {
      */
     data class GameFailed(
         val `peer`: kotlin.String, 
-        val `reason`: kotlin.String) : EventDto() {
+        val `reason`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9908,7 +10758,11 @@ sealed class EventDto {
      * The game channels to this peer closed.
      */
     data class GameClosed(
-        val `peer`: kotlin.String) : EventDto() {
+        val `peer`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9918,7 +10772,11 @@ sealed class EventDto {
     data class GameBytes(
         val `peer`: kotlin.String, 
         val `reliable`: kotlin.Boolean, 
-        val `bytes`: kotlin.ByteArray) : EventDto() {
+        val `bytes`: kotlin.ByteArray) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
@@ -9926,12 +10784,21 @@ sealed class EventDto {
      * A scheduled message could not be sent for good (the friend or group is gone) and was taken off the list.
      */
     data class ScheduledDropped(
-        val `preview`: kotlin.String) : EventDto() {
+        val `preview`: kotlin.String) : EventDto()
+        
+    {
+        
+
         companion object
     }
     
 
     
+
+    
+    
+
+
     companion object
 }
 
@@ -10056,7 +10923,7 @@ public object FfiConverterTypeEventDto : FfiConverterRustBuffer<EventDto>{
         }
     }
 
-    override fun allocationSize(value: EventDto) = when(value) {
+    override fun allocationSize(value: EventDto): ULong = when(value) {
         is EventDto.Ready -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
@@ -10757,6 +11624,9 @@ sealed class FfiException: kotlin.Exception() {
     }
     
 
+    
+
+
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<FfiException> {
         override fun lift(error_buf: RustBuffer.ByValue): FfiException = FfiConverterTypeFfiError.lift(error_buf)
     }
@@ -11141,6 +12011,10 @@ enum class GameOpenActionDto {
      * Both game channels are already open.
      */
     ALREADY_READY;
+
+    
+
+
     companion object
 }
 
@@ -11181,6 +12055,10 @@ enum class LinkKind {
      * then the legacy peer handshake inside it, then encrypted frames. This is what talks to those apps.
      */
     LAYERED;
+
+    
+
+
     companion object
 }
 
@@ -11215,22 +12093,39 @@ sealed class LinkState {
     
     
     data class Connected(
-        val `path`: PathKind) : LinkState() {
+        val `path`: uniffi.privcord_ffi.PathKind) : LinkState()
+        
+    {
+        
+
         companion object
     }
     
     data class Reconnecting(
-        val `attempt`: kotlin.UInt) : LinkState() {
+        val `attempt`: kotlin.UInt) : LinkState()
+        
+    {
+        
+
         companion object
     }
     
     data class Failed(
-        val `authentication`: kotlin.Boolean) : LinkState() {
+        val `authentication`: kotlin.Boolean) : LinkState()
+        
+    {
+        
+
         companion object
     }
     
 
     
+
+    
+    
+
+
     companion object
 }
 
@@ -11255,7 +12150,7 @@ public object FfiConverterTypeLinkState : FfiConverterRustBuffer<LinkState>{
         }
     }
 
-    override fun allocationSize(value: LinkState) = when(value) {
+    override fun allocationSize(value: LinkState): ULong = when(value) {
         is LinkState.Offline -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
@@ -11333,6 +12228,10 @@ enum class NetworkKindDto {
     NONE,
     UNMETERED,
     METERED;
+
+    
+
+
     companion object
 }
 
@@ -11366,6 +12265,10 @@ enum class PathKind {
     RELAYED,
     BLUETOOTH,
     UNKNOWN;
+
+    
+
+
     companion object
 }
 
@@ -11398,6 +12301,10 @@ enum class RelayStatus {
     CONNECTING,
     ONLINE,
     ERROR;
+
+    
+
+
     companion object
 }
 
@@ -11437,6 +12344,10 @@ enum class SignalKind {
      * Held for someone who is offline.
      */
     STORED;
+
+    
+
+
     companion object
 }
 
@@ -11476,6 +12387,10 @@ enum class SignalKindDto {
      */
     RENEGOTIATE_OFFER,
     RENEGOTIATE_ANSWER;
+
+    
+
+
     companion object
 }
 
@@ -11512,23 +12427,40 @@ sealed class SignalingNews {
     data class Blob(
         val `mailbox`: kotlin.String, 
         val `blob`: kotlin.String, 
-        val `id`: kotlin.String) : SignalingNews() {
+        val `id`: kotlin.String) : SignalingNews()
+        
+    {
+        
+
         companion object
     }
     
     data class PutOk(
-        val `putId`: kotlin.String) : SignalingNews() {
+        val `putId`: kotlin.String) : SignalingNews()
+        
+    {
+        
+
         companion object
     }
     
     data class PutFailed(
         val `putId`: kotlin.String, 
-        val `reason`: kotlin.String) : SignalingNews() {
+        val `reason`: kotlin.String) : SignalingNews()
+        
+    {
+        
+
         companion object
     }
     
 
     
+
+    
+    
+
+
     companion object
 }
 
@@ -11554,7 +12486,7 @@ public object FfiConverterTypeSignalingNews : FfiConverterRustBuffer<SignalingNe
         }
     }
 
-    override fun allocationSize(value: SignalingNews) = when(value) {
+    override fun allocationSize(value: SignalingNews): ULong = when(value) {
         is SignalingNews.Blob -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
@@ -11615,18 +12547,30 @@ public object FfiConverterTypeSignalingNews : FfiConverterRustBuffer<SignalingNe
 sealed class SocketAction {
     
     data class Connect(
-        val `url`: kotlin.String) : SocketAction() {
+        val `url`: kotlin.String) : SocketAction()
+        
+    {
+        
+
         companion object
     }
     
     data class Send(
         val `url`: kotlin.String, 
-        val `text`: kotlin.String) : SocketAction() {
+        val `text`: kotlin.String) : SocketAction()
+        
+    {
+        
+
         companion object
     }
     
     data class Close(
-        val `url`: kotlin.String) : SocketAction() {
+        val `url`: kotlin.String) : SocketAction()
+        
+    {
+        
+
         companion object
     }
     
@@ -11634,12 +12578,21 @@ sealed class SocketAction {
      * Send a WebSocket ping (any answer, a pong included, counts as the link being alive).
      */
     data class Ping(
-        val `url`: kotlin.String) : SocketAction() {
+        val `url`: kotlin.String) : SocketAction()
+        
+    {
+        
+
         companion object
     }
     
 
     
+
+    
+    
+
+
     companion object
 }
 
@@ -11666,7 +12619,7 @@ public object FfiConverterTypeSocketAction : FfiConverterRustBuffer<SocketAction
         }
     }
 
-    override fun allocationSize(value: SocketAction) = when(value) {
+    override fun allocationSize(value: SocketAction): ULong = when(value) {
         is SocketAction.Connect -> {
             // Add the size for the Int that specifies the variant plus the size needed for all fields
             (
@@ -11735,6 +12688,10 @@ enum class WipeStatus {
     ERASED,
     SKIPPED,
     FAILED;
+
+    
+
+
     companion object
 }
 
@@ -12753,7 +13710,9 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
          */ fun `backgroundPlan`(`state`: DeviceStateDto): BackgroundPlanDto {
             return FfiConverterTypeBackgroundPlanDto.lift(
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_background_plan(
+    UniffiLib.uniffi_privcord_ffi_fn_func_background_plan(
+    
+        
         FfiConverterTypeDeviceStateDto.lower(`state`),_status)
 }
     )
@@ -12765,7 +13724,8 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
          */ fun `coreVersion`(): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_core_version(
+    UniffiLib.uniffi_privcord_ffi_fn_func_core_version(
+    
         _status)
 }
     )
@@ -12778,8 +13738,14 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
     @Throws(FfiException::class) fun `importLegacyAndroid`(`oldDbPath`: kotlin.String, `decryptor`: LegacyDecryptor, `newDbPath`: kotlin.String, `ownUid`: kotlin.String, `files`: LegacyFiles): ImportSummary {
             return FfiConverterTypeImportSummary.lift(
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_import_legacy_android(
-        FfiConverterString.lower(`oldDbPath`),FfiConverterTypeLegacyDecryptor.lower(`decryptor`),FfiConverterString.lower(`newDbPath`),FfiConverterString.lower(`ownUid`),FfiConverterTypeLegacyFiles.lower(`files`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_func_import_legacy_android(
+    
+        
+        FfiConverterString.lower(`oldDbPath`),
+        FfiConverterTypeLegacyDecryptor.lower(`decryptor`),
+        FfiConverterString.lower(`newDbPath`),
+        FfiConverterString.lower(`ownUid`),
+        FfiConverterTypeLegacyFiles.lower(`files`),_status)
 }
     )
     }
@@ -12792,8 +13758,14 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
     @Throws(FfiException::class) fun `importLegacyDesktop`(`oldDbPath`: kotlin.String, `aesKey`: kotlin.ByteArray, `newDbPath`: kotlin.String, `ownUid`: kotlin.String, `files`: LegacyFiles): ImportSummary {
             return FfiConverterTypeImportSummary.lift(
     uniffiRustCallWithError(FfiException) { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_import_legacy_desktop(
-        FfiConverterString.lower(`oldDbPath`),FfiConverterByteArray.lower(`aesKey`),FfiConverterString.lower(`newDbPath`),FfiConverterString.lower(`ownUid`),FfiConverterTypeLegacyFiles.lower(`files`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_func_import_legacy_desktop(
+    
+        
+        FfiConverterString.lower(`oldDbPath`),
+        FfiConverterByteArray.lower(`aesKey`),
+        FfiConverterString.lower(`newDbPath`),
+        FfiConverterString.lower(`ownUid`),
+        FfiConverterTypeLegacyFiles.lower(`files`),_status)
 }
     )
     }
@@ -12806,7 +13778,8 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
          */ fun `selfTest`(): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_self_test(
+    UniffiLib.uniffi_privcord_ffi_fn_func_self_test(
+    
         _status)
 }
     )
@@ -12818,7 +13791,9 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
          */ fun `serverFingerprint`(`key`: kotlin.String): kotlin.String {
             return FfiConverterString.lift(
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_server_fingerprint(
+    UniffiLib.uniffi_privcord_ffi_fn_func_server_fingerprint(
+    
+        
         FfiConverterString.lower(`key`),_status)
 }
     )
@@ -12830,8 +13805,12 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
          */ fun `serverVerifyCapabilities`(`key`: kotlin.String, `nonce`: kotlin.String, `proof`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_server_verify_capabilities(
-        FfiConverterString.lower(`key`),FfiConverterString.lower(`nonce`),FfiConverterString.lower(`proof`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_func_server_verify_capabilities(
+    
+        
+        FfiConverterString.lower(`key`),
+        FfiConverterString.lower(`nonce`),
+        FfiConverterString.lower(`proof`),_status)
 }
     )
     }
@@ -12843,8 +13822,12 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
          */ fun `serverVerifyProof`(`key`: kotlin.String, `nonce`: kotlin.String, `sig`: kotlin.String): kotlin.Boolean {
             return FfiConverterBoolean.lift(
     uniffiRustCall() { _status ->
-    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_server_verify_proof(
-        FfiConverterString.lower(`key`),FfiConverterString.lower(`nonce`),FfiConverterString.lower(`sig`),_status)
+    UniffiLib.uniffi_privcord_ffi_fn_func_server_verify_proof(
+    
+        
+        FfiConverterString.lower(`key`),
+        FfiConverterString.lower(`nonce`),
+        FfiConverterString.lower(`sig`),_status)
 }
     )
     }
