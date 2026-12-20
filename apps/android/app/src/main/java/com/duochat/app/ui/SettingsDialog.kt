@@ -675,7 +675,11 @@ fun SettingsDialog(
                             ToggleRow(
                                 title = "Bluetooth mesh (relay for nearby phones)",
                                 description = "Relay messages through nearby PrivCord phones without internet. Uses more battery and makes your phone visible as a nearby PrivCord device." +
-                                    if (settings.mesh) " Nearby phones linked: ${state.meshLinks}." else "",
+                                    when {
+                                        settings.network.transportMode == com.duochat.app.data.TransportMode.INTERNET_ONLY -> " Paused in Internet only."
+                                        settings.mesh -> " Nearby phones linked: ${state.meshLinks}."
+                                        else -> ""
+                                    },
                                 checked = settings.mesh,
                                 onChange = { on ->
                                     if (!on) onUpdateSettings { copy(mesh = false) }
@@ -693,12 +697,18 @@ fun SettingsDialog(
                             ChoiceChip("Automatic", settings.network.transportMode == com.duochat.app.data.TransportMode.AUTOMATIC) {
                                 onUpdateSettings { copy(network = network.copy(transportMode = com.duochat.app.data.TransportMode.AUTOMATIC)) }
                             }
+                            ChoiceChip("Offline only", settings.network.transportMode == com.duochat.app.data.TransportMode.OFFLINE_ONLY) {
+                                onUpdateSettings { copy(network = network.copy(transportMode = com.duochat.app.data.TransportMode.OFFLINE_ONLY)) }
+                            }
                             ChoiceChip("Bluetooth only", settings.network.transportMode == com.duochat.app.data.TransportMode.BLUETOOTH_ONLY) {
                                 onUpdateSettings { copy(network = network.copy(transportMode = com.duochat.app.data.TransportMode.BLUETOOTH_ONLY)) }
                             }
                             ChoiceChip("Internet only", settings.network.transportMode == com.duochat.app.data.TransportMode.INTERNET_ONLY) {
                                 onUpdateSettings { copy(network = network.copy(transportMode = com.duochat.app.data.TransportMode.INTERNET_ONLY)) }
                             }
+                        }
+                        if (settings.network.transportMode == com.duochat.app.data.TransportMode.OFFLINE_ONLY) {
+                            Text("Uses paired Bluetooth and local Wi-Fi between linked devices. Internet messaging is paused.", style = MaterialTheme.typography.bodySmall)
                         }
                         Spacer(Modifier.height(8.dp))
                         SectionTitle("Network")

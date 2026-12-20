@@ -236,10 +236,12 @@ struct Worker {
 
 fn mux_for(config: &NetworkConfig, timing: Timing) -> SignalingMux {
     let mut cfg = MuxConfig::default();
-    for s in &config.signaling {
-        match s {
-            SignalingConfig::Relay { url } => cfg.relays.push(url.clone()),
-            SignalingConfig::Nostr { relays } => cfg.nostr.extend(relays.iter().cloned()),
+    if config.transport_mode.allows_internet() {
+        for s in &config.signaling {
+            match s {
+                SignalingConfig::Relay { url } => cfg.relays.push(url.clone()),
+                SignalingConfig::Nostr { relays } => cfg.nostr.extend(relays.iter().cloned()),
+            }
         }
     }
     SignalingMux::new(&cfg).with_timing(timing.ping_every_ms, timing.dead_after_ms)

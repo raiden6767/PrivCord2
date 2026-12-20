@@ -1,6 +1,10 @@
 import { DEFAULT_STUN_URLS } from '../constants';
 
-export type TransportMode = 'AUTOMATIC' | 'BLUETOOTH_ONLY' | 'INTERNET_ONLY';
+export type TransportMode = 'AUTOMATIC' | 'BLUETOOTH_ONLY' | 'OFFLINE_ONLY' | 'INTERNET_ONLY';
+
+export function allowsInternetTransport(mode: TransportMode | undefined): boolean {
+  return mode !== 'BLUETOOTH_ONLY' && mode !== 'OFFLINE_ONLY';
+}
 
 export interface TurnServer {
   urls: string[];
@@ -22,7 +26,7 @@ export interface NetworkConfig {
   forceRelay: boolean;
   /** Also look for the paired friend over Bluetooth LE (needs a Bluetooth-capable build). */
   bluetooth: boolean;
-  /** User-selected transport mode: AUTOMATIC (default), BLUETOOTH_ONLY, INTERNET_ONLY */
+  /** User-selected transport mode. Defaults to automatic. */
   transportMode?: TransportMode;
   /** Use the TURN relay built into this release (if it has one) when a direct connection is not possible. */
   builtinTurn?: boolean;
@@ -94,7 +98,7 @@ export function parseNetworkConfig(raw: string | null | undefined): NetworkConfi
     : structuredClone(DEFAULT_NETWORK_CONFIG.signaling);
 
   let mode: TransportMode = 'AUTOMATIC';
-  if (p.transportMode === 'BLUETOOTH_ONLY' || p.transportMode === 'INTERNET_ONLY') {
+  if (p.transportMode === 'BLUETOOTH_ONLY' || p.transportMode === 'OFFLINE_ONLY' || p.transportMode === 'INTERNET_ONLY') {
     mode = p.transportMode;
   }
 
@@ -115,6 +119,7 @@ export function iceServersFor(
   config: NetworkConfig,
   builtin: TurnServer | null = null,
 ): { urls: string[]; username?: string; credential?: string }[] {
+  if (!allowsInternetTransport(config.transportMode)) return [];
   const servers: { urls: string[]; username?: string; credential?: string }[] = [];
   if (config.stun.length > 0) servers.push({ urls: config.stun });
   if (builtin && config.builtinTurn !== false) servers.push({ urls: builtin.urls, username: builtin.username, credential: builtin.credential });

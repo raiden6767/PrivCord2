@@ -25,7 +25,27 @@ pub enum TransportMode {
     #[default]
     Automatic,
     BluetoothOnly,
+    OfflineOnly,
     InternetOnly,
+}
+
+impl TransportMode {
+    pub fn from_setting(value: &str) -> Self {
+        match value {
+            "BLUETOOTH_ONLY" => Self::BluetoothOnly,
+            "OFFLINE_ONLY" => Self::OfflineOnly,
+            "INTERNET_ONLY" => Self::InternetOnly,
+            _ => Self::Automatic,
+        }
+    }
+
+    pub fn allows_internet(self) -> bool {
+        matches!(self, Self::Automatic | Self::InternetOnly)
+    }
+
+    pub fn allows_lan(self) -> bool {
+        matches!(self, Self::Automatic | Self::OfflineOnly)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,11 +182,11 @@ impl NetworkConfig {
                 .collect(),
         };
 
-        let transport_mode = match p.get("transportMode").and_then(Value::as_str) {
-            Some("BLUETOOTH_ONLY") => TransportMode::BluetoothOnly,
-            Some("INTERNET_ONLY") => TransportMode::InternetOnly,
-            _ => TransportMode::Automatic,
-        };
+        let transport_mode = TransportMode::from_setting(
+            p.get("transportMode")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        );
 
         let stun = match p.get("stun") {
             Some(v) if v.is_array() => str_list(Some(v))
@@ -236,4 +256,25 @@ pub fn encode_turn_share(turn: &TurnServer) -> String {
     })
     .unwrap_or_default();
     format!("{TURN_SHARE_PREFIX}{}", codec::encode(json.as_bytes()))
+}
+
+#[cfg(test)]
+mod transport_policy_tests {
+    use super::{NetworkConfig, TransportMode};
+
+    #[test]
+    fn persisted_modes_separate_lan_discovery_from_internet_messaging() {
+        for (name, mode, internet, lan) in [
+            ("AUTOMATIC", TransportMode::Automatic, true, true),
+            ("BLUETOOTH_ONLY", TransportMode::BluetoothOnly, false, false),
+            ("OFFLINE_ONLY", TransportMode::OfflineOnly, false, true),
+            ("INTERNET_ONLY", TransportMode::InternetOnly, true, false),
+        ] {
+            let json = format!(r#"{{"transportMode":"{name}"}}"#);
+            let parsed = NetworkConfig::parse(Some(&json));
+            assert_eq!(parsed.transport_mode, mode);
+            assert_eq!(mode.allows_internet(), internet);
+            assert_eq!(mode.allows_lan(), lan);
+        }
+    }
 }

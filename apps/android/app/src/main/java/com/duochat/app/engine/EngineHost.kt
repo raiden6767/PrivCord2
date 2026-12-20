@@ -194,7 +194,10 @@ object EngineHost {
                 var changed = false
                 // Tor mode: this phone makes no direct request to anyone (the relay sockets go through Tor; this HTTP call
                 // does not), so what a server offers is not asked for. Pinned servers still require a current proof.
-                val servers = if (settings.settings.value.network.torMode) emptyList() else settings.settings.value.servers
+                val current = settings.settings.value
+                val servers = if (current.network.torMode || !current.network.transportMode.allowsInternet) {
+                    emptyList()
+                } else current.servers
                 for (server in servers) {
                     val before = com.duochat.app.data.MyServerState.get(server.base)
                     if (!com.duochat.app.data.MyServer.needsRefresh(before)) continue
