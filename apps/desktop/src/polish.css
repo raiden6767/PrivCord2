@@ -1,0 +1,61 @@
+/*
+ * Polish layer: small, cheap effects re-implemented in plain CSS after patterns from React Bits (Shiny
+ * Text, Animated List / Fade Content; MIT + Commons Clause), Magic UI (Blur
+ * Fade) and the usual messenger conventions. Everything is switched off by prefers-reduced-motion.
+ */
+
+/* The message box anchors its children. */
+.composer {
+  position: relative;
+}
+
+/* New messages and dialogs ease in with a short blur-fade (Blur Fade / Animated List). */
+@keyframes polish-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+    filter: blur(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+    filter: none;
+  }
+}
+/* (no blur on messages: opening a long chat would blur every row at once) */
+@keyframes polish-rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.message-row {
+  animation: polish-rise 0.24s ease-out;
+}
+.modal {
+  animation: polish-in 0.22s ease-out;
+}
+
+/* Settings tabs: a pill. The selected colours (ink on paper) belong to look.css; do not repaint the background here,
+ * or the label (on-ink) lands on the wrong colour and disappears. */
+.tab {
+  border-radius: 999px;
+  transition: background 0.2s ease, color 0.2s ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .message-row,
+  .modal {
+    animation: none;
+  }
+}
+
+/* Settings: Advanced switch row and the "Your data" block kept at the top of Privacy. */
+.adv-row { display: flex; align-items: center; gap: 12px; padding: 10px 2px 12px; }
+.adv-row p { margin: 2px 0 0; }
+.data-actions { display: grid; gap: 10px; }
+.data-actions h3 { margin: 0; font-size: 1rem; }

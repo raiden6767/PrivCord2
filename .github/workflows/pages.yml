@@ -1,0 +1,54 @@
+name: Landing page
+
+# Builds site/ (Vite + React) and publishes it to GitHub Pages.
+# One-time setup: Settings > Pages > Source: "GitHub Actions".
+# Runs after every merge to main, not only site changes: the Changelog page is written from the git history.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the whole history, for the Changelog page
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - name: Build
+        working-directory: site
+        run: |
+          npm ci
+          npm run build
+      - id: pages
+        uses: actions/configure-pages@v6
+      - name: Fill in the site address and repository
+        run: |
+          base="${{ steps.pages.outputs.base_url }}"
+          find site/dist -type f \( -name '*.html' -o -name '*.js' -o -name '*.txt' -o -name '*.xml' \) -print0 \
+            | xargs -0 sed -i "s#__SITE_URL__#${base}#g; s#__REPO__#${{ github.repository }}#g"
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site/dist
+      # The deploy step looks the artifact up straight after it was uploaded, and GitHub can answer "none found" for a
+      # moment (it failed this way twice). A short pause avoids that.
+      - run: sleep 15
+      - id: deployment
+        uses: actions/deploy-pages@v5

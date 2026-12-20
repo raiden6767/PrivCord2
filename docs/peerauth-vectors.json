@@ -1,0 +1,241 @@
+{
+  "generatedBy": "packages/protocol/scripts/gen-peerauth-vectors.ts",
+  "context": "duo",
+  "ann": {
+    "phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+    "uid": "d2360f62fee1f1d2679278d1799927888ca4f8692d0e294918be14cae4d5798a",
+    "deviceId": "device-ann",
+    "nonce": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  },
+  "bob": {
+    "phrase": "legal winner thank year wave sausage worth useful legal winner thank yellow",
+    "uid": "3ad080e6c1cec573ea7a1f2ba74dfbe9bba7a0c143f8dd4b221a419254862c50",
+    "deviceId": "device-bob",
+    "nonce": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+  },
+  "frames": {
+    "annHello": {
+      "v": 1,
+      "kind": "hello",
+      "uid": "d2360f62fee1f1d2679278d1799927888ca4f8692d0e294918be14cae4d5798a",
+      "deviceId": "device-ann",
+      "publicKeyJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "Uc8IF7pvcRozSRkkKdFCb5slOPsdIBqXIhdgofU7S80",
+        "y": "tKBDXXrCyNVxGKO1z3TGzL0r-PT4nukAWfmE1ptutdk"
+      },
+      "dhJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "OyVbnLBhsYLY9xRJkEXDYQz_L532SLotLsmv-PKstiQ",
+        "y": "wJX41dT23t_LnQYG6RhIrWrupy2J4uw32tcwu90-reg"
+      },
+      "identityProof": "CmKnZeIn24YL_QG0rDcvm2_IkYxPS5kbr2q4ZtUhG1OlbB0WtmzZV5ygyF8ienN0ogB4jVZnd1xAmVlNpAECWA",
+      "nonce": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+    },
+    "bobHello": {
+      "v": 1,
+      "kind": "hello",
+      "uid": "3ad080e6c1cec573ea7a1f2ba74dfbe9bba7a0c143f8dd4b221a419254862c50",
+      "deviceId": "device-bob",
+      "publicKeyJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "6FuZPlrFou-tgfeRIYH6TGDLvMRoqPwU7HBP7hlcjdA",
+        "y": "whVjT1kBuYn2gDuSfBq2z2r1lbxqOillhJbTWOUsuDk"
+      },
+      "dhJwk": {
+        "kty": "EC",
+        "crv": "P-256",
+        "x": "zYcBKuj3Ij1qQqN-liw_a8DhfZvDG6tKgxCfRFG6uxU",
+        "y": "5mMzHrj708RGhJ15I1IYdy4cL8RFJxq9HeU0bjRmBl0"
+      },
+      "identityProof": "YlSfMPYlyhmQQ_Qccd7YfDd9grppxPAZ_GHMWFisP4u87YyG-EBBSmdekRo9EINH1n42EnZmXJyUDvCJr7A0KQ",
+      "nonce": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2"
+    },
+    "annProof": {
+      "v": 1,
+      "kind": "auth_proof",
+      "uid": "d2360f62fee1f1d2679278d1799927888ca4f8692d0e294918be14cae4d5798a",
+      "signature": "4_VWEE5VInzUOOaGJNXZoVvga0AlqgExL8NYfmsN4Q2CxHt0Oi7Z7ULr5x3uCScG1F1AHTPmlMkjvLgW3WWk-Q"
+    },
+    "bobProof": {
+      "v": 1,
+      "kind": "auth_proof",
+      "uid": "3ad080e6c1cec573ea7a1f2ba74dfbe9bba7a0c143f8dd4b221a419254862c50",
+      "signature": "fLqxQuQeZ5ZD6M-NoyMfp99DE3CfYcuA-p4UNDgxN1J9WqBL9VaPMSA8gQ6XMPQLGgEbrS5AKB7L7Sq2cREnog"
+    },
+    "annOk": {
+      "v": 1,
+      "kind": "auth_ok",
+      "uid": "d2360f62fee1f1d2679278d1799927888ca4f8692d0e294918be14cae4d5798a"
+    },
+    "bobOk": {
+      "v": 1,
+      "kind": "auth_ok",
+      "uid": "3ad080e6c1cec573ea7a1f2ba74dfbe9bba7a0c143f8dd4b221a419254862c50"
+    }
+  },
+  "challenges": {
+    "ann": "duochat-peer-auth-v1\nduo\nd2360f62fee1f1d2679278d1799927888ca4f8692d0e294918be14cae4d5798a\ndevice-ann\na1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1\nb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+    "bob": "duochat-peer-auth-v1\nduo\n3ad080e6c1cec573ea7a1f2ba74dfbe9bba7a0c143f8dd4b221a419254862c50\ndevice-bob\nb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2\na1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+  },
+  "other": [
+    {
+      "frame": {
+        "v": 1,
+        "kind": "ping",
+        "at": 1700000000123
+      },
+      "parsed": {
+        "v": 1,
+        "kind": "ping",
+        "at": 1700000000123
+      }
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "pong",
+        "at": 1700000000123
+      },
+      "parsed": {
+        "v": 1,
+        "kind": "pong",
+        "at": 1700000000123
+      }
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "ack",
+        "messageId": "m-1",
+        "state": "DELIVERED",
+        "at": 5
+      },
+      "parsed": {
+        "v": 1,
+        "kind": "ack",
+        "messageId": "m-1",
+        "state": "DELIVERED",
+        "at": 5
+      }
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "ack",
+        "messageId": "m-1",
+        "state": "READ",
+        "at": 6
+      },
+      "parsed": {
+        "v": 1,
+        "kind": "ack",
+        "messageId": "m-1",
+        "state": "READ",
+        "at": 6
+      }
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "read",
+        "lastReadMessageId": "m-9",
+        "at": 7
+      },
+      "parsed": {
+        "v": 1,
+        "kind": "read",
+        "lastReadMessageId": "m-9",
+        "at": 7
+      }
+    }
+  ],
+  "rejected": [
+    {
+      "label": "short nonce",
+      "frame": {
+        "v": 1,
+        "kind": "hello",
+        "uid": "d2360f62fee1f1d2679278d1799927888ca4f8692d0e294918be14cae4d5798a",
+        "deviceId": "device-ann",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "Uc8IF7pvcRozSRkkKdFCb5slOPsdIBqXIhdgofU7S80",
+          "y": "tKBDXXrCyNVxGKO1z3TGzL0r-PT4nukAWfmE1ptutdk"
+        },
+        "dhJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "OyVbnLBhsYLY9xRJkEXDYQz_L532SLotLsmv-PKstiQ",
+          "y": "wJX41dT23t_LnQYG6RhIrWrupy2J4uw32tcwu90-reg"
+        },
+        "identityProof": "CmKnZeIn24YL_QG0rDcvm2_IkYxPS5kbr2q4ZtUhG1OlbB0WtmzZV5ygyF8ienN0ogB4jVZnd1xAmVlNpAECWA",
+        "nonce": "short"
+      },
+      "parsed": null
+    },
+    {
+      "label": "no device id",
+      "frame": {
+        "v": 1,
+        "kind": "hello",
+        "uid": "d2360f62fee1f1d2679278d1799927888ca4f8692d0e294918be14cae4d5798a",
+        "deviceId": "",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "Uc8IF7pvcRozSRkkKdFCb5slOPsdIBqXIhdgofU7S80",
+          "y": "tKBDXXrCyNVxGKO1z3TGzL0r-PT4nukAWfmE1ptutdk"
+        },
+        "dhJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "OyVbnLBhsYLY9xRJkEXDYQz_L532SLotLsmv-PKstiQ",
+          "y": "wJX41dT23t_LnQYG6RhIrWrupy2J4uw32tcwu90-reg"
+        },
+        "identityProof": "CmKnZeIn24YL_QG0rDcvm2_IkYxPS5kbr2q4ZtUhG1OlbB0WtmzZV5ygyF8ienN0ogB4jVZnd1xAmVlNpAECWA",
+        "nonce": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "parsed": null
+    },
+    {
+      "label": "short proof",
+      "frame": {
+        "v": 1,
+        "kind": "hello",
+        "uid": "d2360f62fee1f1d2679278d1799927888ca4f8692d0e294918be14cae4d5798a",
+        "deviceId": "device-ann",
+        "publicKeyJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "Uc8IF7pvcRozSRkkKdFCb5slOPsdIBqXIhdgofU7S80",
+          "y": "tKBDXXrCyNVxGKO1z3TGzL0r-PT4nukAWfmE1ptutdk"
+        },
+        "dhJwk": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "OyVbnLBhsYLY9xRJkEXDYQz_L532SLotLsmv-PKstiQ",
+          "y": "wJX41dT23t_LnQYG6RhIrWrupy2J4uw32tcwu90-reg"
+        },
+        "identityProof": "xxxxxxxxxx",
+        "nonce": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      },
+      "parsed": null
+    },
+    {
+      "label": "bad ack state",
+      "frame": {
+        "v": 1,
+        "kind": "ack",
+        "messageId": "m",
+        "state": "SENT",
+        "at": 1
+      },
+      "parsed": null
+    }
+  ]
+}

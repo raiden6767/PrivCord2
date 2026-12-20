@@ -1,0 +1,2886 @@
+{
+  "generatedBy": "packages/protocol/scripts/gen-group-vectors.ts",
+  "people": [
+    {
+      "name": "Ann",
+      "phrase": "doctor acoustic avoid letter advice cage absurd amount doctor acoustic avoid life",
+      "uid": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+      "card": {
+        "v": 1,
+        "sign": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+          "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+        },
+        "dh": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+          "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+        },
+        "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+        "name": "Ann"
+      }
+    },
+    {
+      "name": "Bob",
+      "phrase": "donor anxiety expect little beef pass agree choice donor anxiety expect lobster",
+      "uid": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+      "card": {
+        "v": 1,
+        "sign": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "0yRfpqzZDJAQ-GUzPlK9UymjpeUrxzAzb1J4bU1TpMs",
+          "y": "xkUbHyWJI3al-F25m5XlKGiSX0M5jlkZMq8Xv19-hD8"
+        },
+        "dh": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "Cnx8uxG8ZSAPOjs4IM2RcM_E6fRfMjy5kB4hMJz_AVM",
+          "y": "KLqbIY1azSUGPP2Tm_jNMjCxy6aGaLheJURQNQIVFw4"
+        },
+        "proof": "YKzX2HSvKcZIO95xzNezvCGOZoHp3Q9fyVlo6aXxYK14FA2DPjDezHKKOplOQL3Idi1YD3Mz5E2NOXMa81foVQ",
+        "name": "Bob"
+      }
+    },
+    {
+      "name": "Cat",
+      "phrase": "drastic bamboo mountain loyal category cancel animal embark drastic bamboo mountain lunch",
+      "uid": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+      "card": {
+        "v": 1,
+        "sign": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "SwqrKsnvsV511kXXq_FIx_eZCYFoKWZwZNxVfpcWLRY",
+          "y": "RRUpFAkh8OgPNBiJMHpOL8XQWS1D0nCzM6xAxaUaObY"
+        },
+        "dh": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "bYQoIfc8MKp_c4hQBnmBIA2Hn26bkado8DWEJt9ppU0",
+          "y": "dJJE3yJq8Tz9ig41EPfGlU9SB8dyuH0mwIRg85_YE4A"
+        },
+        "proof": "MvuJnUteNF7PiycgE65f3lRdB9LCAFB2stFvTYri1KzS_QkO045aTsxvYeAFRlNEwlayR97HKvqhbRygocNadA",
+        "name": "Cat"
+      }
+    },
+    {
+      "name": "Dan",
+      "phrase": "drive borrow speak make crouch payment artist half drive borrow speak mansion",
+      "uid": "ca392d66cf5623b2a375d761e759d9627dd1f4c40d914a0c06590955cb8885da",
+      "card": {
+        "v": 1,
+        "sign": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "Cs40gmrlZh1dHEyvs5PRz2iwwpn4GEJHJLfRiKOc2jk",
+          "y": "aWKrRKVxZ7gqECx1JPX9mAh8ENmZ0VHLnfDFt22bLE4"
+        },
+        "dh": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "mRFpvXhIbe3bclSWEEBALJzOoLpwGcS2rzZSo9fJEdg",
+          "y": "OC1g5GqMm2KvW0z-fhyvOZJ4uxNv4YUFPO38lIGbV3w"
+        },
+        "proof": "ZypNBMHe4RXUpqA8bYQvLYeMx19KMn32e1ZEIV70HXz5UdUyl6riimdPIzzqy1kCM9APhBDvsobdgJwu1p2buw",
+        "name": "Dan"
+      }
+    },
+    {
+      "name": "Eve",
+      "phrase": "dust captain baby mass dust captain baby mass dust captain baby measure",
+      "uid": "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f",
+      "card": {
+        "v": 1,
+        "sign": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "JvEXkkpLYlfPIcdsTfQamlZsLIJQNLvo6rIO8Tq6eVY",
+          "y": "N7fk2R2ILdqTZghSZ89qmJ3B3FyEBIXucjZTDOZFETg"
+        },
+        "dh": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "Yoa8KVHyiFGgybtO7aCEKE1xJ1WS614_AMbIMUddL-4",
+          "y": "GlgwR3KMXptmYUQjIds-b-8I81wr5XLCHb6AzIedEA8"
+        },
+        "proof": "_O-c927W_u1bol57WP1HcrDk3MSm7Ip8UiUOM1s7ZXnJ3Tt7Bf9lgX9NaGDF6xHJtXYDcpfOsapf6Mz3S6gP6w"
+      }
+    }
+  ],
+  "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+  "groupName": "Café ☕ \"quoted\" \\ back\u0001 😀",
+  "base": [
+    {
+      "v": 1,
+      "kind": "group_event",
+      "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+      "type": "create",
+      "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+      "ts": 1700000000000,
+      "deps": [],
+      "card": {
+        "v": 1,
+        "sign": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+          "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+        },
+        "dh": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+          "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+        },
+        "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+        "name": "Ann"
+      },
+      "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+      "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+      "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+    },
+    {
+      "v": 1,
+      "kind": "group_event",
+      "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+      "type": "add",
+      "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+      "ts": 1700000000000,
+      "deps": [
+        "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0"
+      ],
+      "target": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+      "card": {
+        "v": 1,
+        "sign": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "0yRfpqzZDJAQ-GUzPlK9UymjpeUrxzAzb1J4bU1TpMs",
+          "y": "xkUbHyWJI3al-F25m5XlKGiSX0M5jlkZMq8Xv19-hD8"
+        },
+        "dh": {
+          "kty": "EC",
+          "crv": "P-256",
+          "x": "Cnx8uxG8ZSAPOjs4IM2RcM_E6fRfMjy5kB4hMJz_AVM",
+          "y": "KLqbIY1azSUGPP2Tm_jNMjCxy6aGaLheJURQNQIVFw4"
+        },
+        "proof": "YKzX2HSvKcZIO95xzNezvCGOZoHp3Q9fyVlo6aXxYK14FA2DPjDezHKKOplOQL3Idi1YD3Mz5E2NOXMa81foVQ",
+        "name": "Bob"
+      },
+      "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+      "sig": "Xzl86CYa-FdcXnPVWMUh-49FXu0EGL6W5OKvevFxWFGcK29IaQzmWvtnrhqG6jRWKPxs9fRFSZHrmhxzPc1efQ"
+    }
+  ],
+  "concurrent": {
+    "events": [
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "ts": 1700000002000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "SwqrKsnvsV511kXXq_FIx_eZCYFoKWZwZNxVfpcWLRY",
+            "y": "RRUpFAkh8OgPNBiJMHpOL8XQWS1D0nCzM6xAxaUaObY"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "bYQoIfc8MKp_c4hQBnmBIA2Hn26bkado8DWEJt9ppU0",
+            "y": "dJJE3yJq8Tz9ig41EPfGlU9SB8dyuH0mwIRg85_YE4A"
+          },
+          "proof": "MvuJnUteNF7PiycgE65f3lRdB9LCAFB2stFvTYri1KzS_QkO045aTsxvYeAFRlNEwlayR97HKvqhbRygocNadA",
+          "name": "Cat"
+        },
+        "eventId": "ba12999e949090046b0c59226fc51a2e7d02aa35b98144a8ca386a1851c3996d",
+        "sig": "7g_RMZqkCu6n3K5_iLj0Es0y-SlENFpPjIRiBVfXAxrhtvE7b2BGrQHOQRuLEhYIbGmim5I9d3mqZlFDKdaZ6A"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000003000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "ca392d66cf5623b2a375d761e759d9627dd1f4c40d914a0c06590955cb8885da",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "Cs40gmrlZh1dHEyvs5PRz2iwwpn4GEJHJLfRiKOc2jk",
+            "y": "aWKrRKVxZ7gqECx1JPX9mAh8ENmZ0VHLnfDFt22bLE4"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "mRFpvXhIbe3bclSWEEBALJzOoLpwGcS2rzZSo9fJEdg",
+            "y": "OC1g5GqMm2KvW0z-fhyvOZJ4uxNv4YUFPO38lIGbV3w"
+          },
+          "proof": "ZypNBMHe4RXUpqA8bYQvLYeMx19KMn32e1ZEIV70HXz5UdUyl6riimdPIzzqy1kCM9APhBDvsobdgJwu1p2buw",
+          "name": "Dan"
+        },
+        "eventId": "49d6c6bc9e8ff5c1bcc412e56009ae166fdbdaf8f9de3ceff42ca2ade8254beb",
+        "sig": "ai0J5kujPAZc9sOJZV6RgH9m_jh2I0kzXbIF1KozpPvf6V8_z0hNHqV4R5juV49oJXtHceQ7rweajql0EwpajA"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "remove",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000004000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "eventId": "02a74b9c290a231ed985c1f2f39cce07de24d500ba34de5539c59e0c5d549f7c",
+        "sig": "-PRk9Dt7ZIrbzEgfJlr8updsc9wx96rJs-tGEPSekb4OgGiwll--sn-30PbBqbXudtXUAcCQmudO0UMoF5xH1g"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "ts": 1700000005000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "JvEXkkpLYlfPIcdsTfQamlZsLIJQNLvo6rIO8Tq6eVY",
+            "y": "N7fk2R2ILdqTZghSZ89qmJ3B3FyEBIXucjZTDOZFETg"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "Yoa8KVHyiFGgybtO7aCEKE1xJ1WS614_AMbIMUddL-4",
+            "y": "GlgwR3KMXptmYUQjIds-b-8I81wr5XLCHb6AzIedEA8"
+          },
+          "proof": "_O-c927W_u1bol57WP1HcrDk3MSm7Ip8UiUOM1s7ZXnJ3Tt7Bf9lgX9NaGDF6xHJtXYDcpfOsapf6Mz3S6gP6w"
+        },
+        "eventId": "1fe32ca9392a9ece6127097f09035f79259e0a887cd528312d8f2728d79a9b1c",
+        "sig": "Xy18ad3f9GvQEtJD-wOCMU5hpeIeJEKrmWURkx5uD-mVN038GV2gyZKgr9CAp6QodqLiFOg_cd8Rn7llQHfGiQ"
+      }
+    ],
+    "expected": {
+      "steps": [
+        {
+          "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "ba12999e949090046b0c59226fc51a2e7d02aa35b98144a8ca386a1851c3996d",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "49d6c6bc9e8ff5c1bcc412e56009ae166fdbdaf8f9de3ceff42ca2ade8254beb",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "ca392d66cf5623b2a375d761e759d9627dd1f4c40d914a0c06590955cb8885da",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "02a74b9c290a231ed985c1f2f39cce07de24d500ba34de5539c59e0c5d549f7c",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "ca392d66cf5623b2a375d761e759d9627dd1f4c40d914a0c06590955cb8885da",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "1fe32ca9392a9ece6127097f09035f79259e0a887cd528312d8f2728d79a9b1c",
+          "status": "applied",
+          "effective": false,
+          "roster": [
+            "ca392d66cf5623b2a375d761e759d9627dd1f4c40d914a0c06590955cb8885da",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        }
+      ],
+      "order": [
+        "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+        "02a74b9c290a231ed985c1f2f39cce07de24d500ba34de5539c59e0c5d549f7c",
+        "1fe32ca9392a9ece6127097f09035f79259e0a887cd528312d8f2728d79a9b1c",
+        "49d6c6bc9e8ff5c1bcc412e56009ae166fdbdaf8f9de3ceff42ca2ade8254beb",
+        "ba12999e949090046b0c59226fc51a2e7d02aa35b98144a8ca386a1851c3996d"
+      ],
+      "heads": [
+        "02a74b9c290a231ed985c1f2f39cce07de24d500ba34de5539c59e0c5d549f7c",
+        "1fe32ca9392a9ece6127097f09035f79259e0a887cd528312d8f2728d79a9b1c",
+        "49d6c6bc9e8ff5c1bcc412e56009ae166fdbdaf8f9de3ceff42ca2ade8254beb",
+        "ba12999e949090046b0c59226fc51a2e7d02aa35b98144a8ca386a1851c3996d"
+      ],
+      "roster": [
+        "ca392d66cf5623b2a375d761e759d9627dd1f4c40d914a0c06590955cb8885da",
+        "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+      ],
+      "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+      "effective": [
+        "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+        "02a74b9c290a231ed985c1f2f39cce07de24d500ba34de5539c59e0c5d549f7c",
+        "49d6c6bc9e8ff5c1bcc412e56009ae166fdbdaf8f9de3ceff42ca2ade8254beb"
+      ]
+    }
+  },
+  "linear": {
+    "events": [
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "create",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000000000,
+        "deps": [],
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+            "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+            "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+          },
+          "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+          "name": "Ann"
+        },
+        "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+        "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000000000,
+        "deps": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0"
+        ],
+        "target": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "0yRfpqzZDJAQ-GUzPlK9UymjpeUrxzAzb1J4bU1TpMs",
+            "y": "xkUbHyWJI3al-F25m5XlKGiSX0M5jlkZMq8Xv19-hD8"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "Cnx8uxG8ZSAPOjs4IM2RcM_E6fRfMjy5kB4hMJz_AVM",
+            "y": "KLqbIY1azSUGPP2Tm_jNMjCxy6aGaLheJURQNQIVFw4"
+          },
+          "proof": "YKzX2HSvKcZIO95xzNezvCGOZoHp3Q9fyVlo6aXxYK14FA2DPjDezHKKOplOQL3Idi1YD3Mz5E2NOXMa81foVQ",
+          "name": "Bob"
+        },
+        "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+        "sig": "Xzl86CYa-FdcXnPVWMUh-49FXu0EGL6W5OKvevFxWFGcK29IaQzmWvtnrhqG6jRWKPxs9fRFSZHrmhxzPc1efQ"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "ts": 1700000006000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "SwqrKsnvsV511kXXq_FIx_eZCYFoKWZwZNxVfpcWLRY",
+            "y": "RRUpFAkh8OgPNBiJMHpOL8XQWS1D0nCzM6xAxaUaObY"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "bYQoIfc8MKp_c4hQBnmBIA2Hn26bkado8DWEJt9ppU0",
+            "y": "dJJE3yJq8Tz9ig41EPfGlU9SB8dyuH0mwIRg85_YE4A"
+          },
+          "proof": "MvuJnUteNF7PiycgE65f3lRdB9LCAFB2stFvTYri1KzS_QkO045aTsxvYeAFRlNEwlayR97HKvqhbRygocNadA",
+          "name": "Cat"
+        },
+        "eventId": "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f",
+        "sig": "6ItM33o2pFvY5s5v6n5Nu_L_JkygLUAhfIB4WBgekrgJgQhjvsci3UiQNLr4UenFSttLvUiJfzxHwimGJ3E_FQ"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "ts": 1700000007000,
+        "deps": [
+          "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f"
+        ],
+        "target": "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "JvEXkkpLYlfPIcdsTfQamlZsLIJQNLvo6rIO8Tq6eVY",
+            "y": "N7fk2R2ILdqTZghSZ89qmJ3B3FyEBIXucjZTDOZFETg"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "Yoa8KVHyiFGgybtO7aCEKE1xJ1WS614_AMbIMUddL-4",
+            "y": "GlgwR3KMXptmYUQjIds-b-8I81wr5XLCHb6AzIedEA8"
+          },
+          "proof": "_O-c927W_u1bol57WP1HcrDk3MSm7Ip8UiUOM1s7ZXnJ3Tt7Bf9lgX9NaGDF6xHJtXYDcpfOsapf6Mz3S6gP6w"
+        },
+        "eventId": "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d",
+        "sig": "PdWPzbmTZkUS5MB4opEqQhdRLnaW3reatW_7dj6FlJ0kx4zITOPDR4Q3bhWPq7aI_fSWnU5CVFXA3hfYzDGprQ"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "rename",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000008000,
+        "deps": [
+          "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d"
+        ],
+        "name": "Renamed 🚀",
+        "eventId": "0a652c5132197c3fbfaf919d4d196af7bc8edc4c72c718c5ff302af1d34b74d5",
+        "sig": "usIYmwzzJBXaoYnwsU7MQUj_4W_HNrotxYa0DbkQj0wJEk6L5PuLSBhKJVw4g7uEHPvVsoh4drDgLyyC1FtWww"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "remove",
+        "actor": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "ts": 1700000009000,
+        "deps": [
+          "0a652c5132197c3fbfaf919d4d196af7bc8edc4c72c718c5ff302af1d34b74d5"
+        ],
+        "target": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "eventId": "caed2931699243ceee7eca4ab61b16140916b14a4021e43ec8522d8aada2a94a",
+        "sig": "tjXD3t6qwYpLWa_oK7MxP_XIWqiJSPFUuNr5LmezNl6eHzW2VDordhV8bNyxIDfsV7c4JxjwXwCO-3-tUmCwfQ"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "rename",
+        "actor": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "ts": 1700000010000,
+        "deps": [
+          "caed2931699243ceee7eca4ab61b16140916b14a4021e43ec8522d8aada2a94a"
+        ],
+        "name": "not admin",
+        "eventId": "3f08808b6a57eb201ec493d7447e29925410a4462e03b7290b4160ee8e4d9440",
+        "sig": "fBBKDIFPJZdnfKCEAqiSKdpr3nBCDg9CWpChfLvXHuoBnLysXWWlAhg-6BdNacjRNuTkmBlASix-VUl-3YhvWQ"
+      }
+    ],
+    "expected": {
+      "steps": [
+        {
+          "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "0a652c5132197c3fbfaf919d4d196af7bc8edc4c72c718c5ff302af1d34b74d5",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f"
+          ],
+          "name": "Renamed 🚀"
+        },
+        {
+          "eventId": "caed2931699243ceee7eca4ab61b16140916b14a4021e43ec8522d8aada2a94a",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f"
+          ],
+          "name": "Renamed 🚀"
+        },
+        {
+          "eventId": "3f08808b6a57eb201ec493d7447e29925410a4462e03b7290b4160ee8e4d9440",
+          "status": "applied",
+          "effective": false,
+          "roster": [
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f"
+          ],
+          "name": "Renamed 🚀"
+        }
+      ],
+      "order": [
+        "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+        "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f",
+        "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d",
+        "0a652c5132197c3fbfaf919d4d196af7bc8edc4c72c718c5ff302af1d34b74d5",
+        "caed2931699243ceee7eca4ab61b16140916b14a4021e43ec8522d8aada2a94a",
+        "3f08808b6a57eb201ec493d7447e29925410a4462e03b7290b4160ee8e4d9440"
+      ],
+      "heads": [
+        "3f08808b6a57eb201ec493d7447e29925410a4462e03b7290b4160ee8e4d9440"
+      ],
+      "roster": [
+        "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f"
+      ],
+      "name": "Renamed 🚀",
+      "effective": [
+        "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+        "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f",
+        "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d",
+        "0a652c5132197c3fbfaf919d4d196af7bc8edc4c72c718c5ff302af1d34b74d5",
+        "caed2931699243ceee7eca4ab61b16140916b14a4021e43ec8522d8aada2a94a"
+      ]
+    }
+  },
+  "rejects": [
+    {
+      "label": "outsider",
+      "event": {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f",
+        "ts": 1700000011000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "SwqrKsnvsV511kXXq_FIx_eZCYFoKWZwZNxVfpcWLRY",
+            "y": "RRUpFAkh8OgPNBiJMHpOL8XQWS1D0nCzM6xAxaUaObY"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "bYQoIfc8MKp_c4hQBnmBIA2Hn26bkado8DWEJt9ppU0",
+            "y": "dJJE3yJq8Tz9ig41EPfGlU9SB8dyuH0mwIRg85_YE4A"
+          },
+          "proof": "MvuJnUteNF7PiycgE65f3lRdB9LCAFB2stFvTYri1KzS_QkO045aTsxvYeAFRlNEwlayR97HKvqhbRygocNadA",
+          "name": "Cat"
+        },
+        "eventId": "eedbf1e3bb1bf119fd008412a60533406af11b9d387c1b1cdbeac52ed6c6e685",
+        "sig": "PughjlILB9pENN6a1aooi4om865MaoZkaSX1v01cV1OU5a3qKj3W8TO_GOtgX5akZ1fVVOvIOvetnQMa0eM5QA"
+      },
+      "expected": {
+        "steps": [
+          {
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "eedbf1e3bb1bf119fd008412a60533406af11b9d387c1b1cdbeac52ed6c6e685",
+            "status": "applied",
+            "effective": false,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          }
+        ],
+        "order": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+          "eedbf1e3bb1bf119fd008412a60533406af11b9d387c1b1cdbeac52ed6c6e685"
+        ],
+        "heads": [
+          "eedbf1e3bb1bf119fd008412a60533406af11b9d387c1b1cdbeac52ed6c6e685"
+        ],
+        "roster": [
+          "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+          "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+        ],
+        "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+        "effective": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ]
+      }
+    },
+    {
+      "label": "forged",
+      "event": {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000012000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "SwqrKsnvsV511kXXq_FIx_eZCYFoKWZwZNxVfpcWLRY",
+            "y": "RRUpFAkh8OgPNBiJMHpOL8XQWS1D0nCzM6xAxaUaObY"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "bYQoIfc8MKp_c4hQBnmBIA2Hn26bkado8DWEJt9ppU0",
+            "y": "dJJE3yJq8Tz9ig41EPfGlU9SB8dyuH0mwIRg85_YE4A"
+          },
+          "proof": "MvuJnUteNF7PiycgE65f3lRdB9LCAFB2stFvTYri1KzS_QkO045aTsxvYeAFRlNEwlayR97HKvqhbRygocNadA",
+          "name": "Cat"
+        },
+        "eventId": "865c6fc5d9f0a450f448765c61f0e6676ea0c5c8154851422ba8857d154c6bf3",
+        "sig": "gugcr_SkKilF9i6cSgGTIm8tBf00HKWkfjOOolLIvHiHSX_RRBMGe23jRHUnjJ2j7_hKi7Aa_iqhPSQByMZB2Q"
+      },
+      "expected": {
+        "steps": [
+          {
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "865c6fc5d9f0a450f448765c61f0e6676ea0c5c8154851422ba8857d154c6bf3",
+            "status": "applied",
+            "effective": false,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          }
+        ],
+        "order": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+          "865c6fc5d9f0a450f448765c61f0e6676ea0c5c8154851422ba8857d154c6bf3"
+        ],
+        "heads": [
+          "865c6fc5d9f0a450f448765c61f0e6676ea0c5c8154851422ba8857d154c6bf3"
+        ],
+        "roster": [
+          "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+          "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+        ],
+        "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+        "effective": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ]
+      }
+    },
+    {
+      "label": "wrongCard",
+      "event": {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "ts": 1700000013000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "JvEXkkpLYlfPIcdsTfQamlZsLIJQNLvo6rIO8Tq6eVY",
+            "y": "N7fk2R2ILdqTZghSZ89qmJ3B3FyEBIXucjZTDOZFETg"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "Yoa8KVHyiFGgybtO7aCEKE1xJ1WS614_AMbIMUddL-4",
+            "y": "GlgwR3KMXptmYUQjIds-b-8I81wr5XLCHb6AzIedEA8"
+          },
+          "proof": "_O-c927W_u1bol57WP1HcrDk3MSm7Ip8UiUOM1s7ZXnJ3Tt7Bf9lgX9NaGDF6xHJtXYDcpfOsapf6Mz3S6gP6w"
+        },
+        "eventId": "18455aae363b7e689f17c6d82aef1a136b45cdea2f207b7b65dc1bff0a6ab8aa",
+        "sig": "3oK-ZERL7VkZeo3i8Iab6d8QBulE2Mgt7i4oq_tgPKxkIs0EWanSPnImGJApiVZ72J0qCkqIuMpTw8_jvv9X5w"
+      },
+      "expected": {
+        "steps": [
+          {
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "18455aae363b7e689f17c6d82aef1a136b45cdea2f207b7b65dc1bff0a6ab8aa",
+            "status": "applied",
+            "effective": false,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          }
+        ],
+        "order": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+          "18455aae363b7e689f17c6d82aef1a136b45cdea2f207b7b65dc1bff0a6ab8aa"
+        ],
+        "heads": [
+          "18455aae363b7e689f17c6d82aef1a136b45cdea2f207b7b65dc1bff0a6ab8aa"
+        ],
+        "roster": [
+          "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+          "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+        ],
+        "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+        "effective": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ]
+      }
+    },
+    {
+      "label": "memberRemovesAdmin",
+      "event": {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "remove",
+        "actor": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "ts": 1700000014000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "eventId": "8bbfdebf031bc417b03979ff17933ea6d9073c67379aad1b7d5729c213ec861f",
+        "sig": "LtHyi2sd-uy59ueNg1BgCSsz6q4HsxWSnCE8PZXfs3YzyFnft6rLCb2acticJhw027uy0jFhM_kdQGZdEP4CxQ"
+      },
+      "expected": {
+        "steps": [
+          {
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "8bbfdebf031bc417b03979ff17933ea6d9073c67379aad1b7d5729c213ec861f",
+            "status": "applied",
+            "effective": false,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          }
+        ],
+        "order": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+          "8bbfdebf031bc417b03979ff17933ea6d9073c67379aad1b7d5729c213ec861f"
+        ],
+        "heads": [
+          "8bbfdebf031bc417b03979ff17933ea6d9073c67379aad1b7d5729c213ec861f"
+        ],
+        "roster": [
+          "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+          "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+        ],
+        "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+        "effective": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ]
+      }
+    },
+    {
+      "label": "tampered",
+      "event": {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "rename",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000015000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "name": "Hacked",
+        "eventId": "f7eb1752bb425ecdbe2bd5e51b62b7ddb236eea877e81c610f1617fd79c3bd9d",
+        "sig": "vQBexoiYdeEK_UCzrSQg0-3WlHpSTr4RTYHgq7moZHDzs3dSzmMgZlgTazNWs0AsCKH3B0sJj4yeyzPb4fASSA"
+      },
+      "expected": {
+        "steps": [
+          {
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "f7eb1752bb425ecdbe2bd5e51b62b7ddb236eea877e81c610f1617fd79c3bd9d",
+            "status": "invalid",
+            "effective": false,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          }
+        ],
+        "order": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "heads": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "roster": [
+          "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+          "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+        ],
+        "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+        "effective": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ]
+      }
+    },
+    {
+      "label": "noDeps",
+      "event": {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000016000,
+        "deps": [],
+        "target": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "SwqrKsnvsV511kXXq_FIx_eZCYFoKWZwZNxVfpcWLRY",
+            "y": "RRUpFAkh8OgPNBiJMHpOL8XQWS1D0nCzM6xAxaUaObY"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "bYQoIfc8MKp_c4hQBnmBIA2Hn26bkado8DWEJt9ppU0",
+            "y": "dJJE3yJq8Tz9ig41EPfGlU9SB8dyuH0mwIRg85_YE4A"
+          },
+          "proof": "MvuJnUteNF7PiycgE65f3lRdB9LCAFB2stFvTYri1KzS_QkO045aTsxvYeAFRlNEwlayR97HKvqhbRygocNadA",
+          "name": "Cat"
+        },
+        "eventId": "47640c313811c06f397ba8e47419d37a1202b7611b604c4a78fd4f94fbe68dab",
+        "sig": "kSA_4uAXpV8qCFwbW8_fTRrFKWHgsM5UMerCG50zpHsJoxJb94sb8WwtHS2eA3LqwHgeOd5LzvOezgd3TBRllQ"
+      },
+      "expected": {
+        "steps": [
+          {
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "47640c313811c06f397ba8e47419d37a1202b7611b604c4a78fd4f94fbe68dab",
+            "status": "invalid",
+            "effective": false,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          }
+        ],
+        "order": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "heads": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "roster": [
+          "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+          "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+        ],
+        "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+        "effective": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ]
+      }
+    },
+    {
+      "label": "wrongGroup",
+      "event": {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "0000000000000000000000000000000000000000000000000000000000000000",
+        "type": "rename",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000017000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "name": "x",
+        "eventId": "8911856bf75bcadf7c00a2bfd556364a16a5e9aa055e95822eee988781f7bb7d",
+        "sig": "PMTY3V2177u9MKpATHkXoQv00bZOuHG_HU0KHmvoQ0tqXT1Zw3Cp7Md9ky7LjN0VoP2-SAsmRovM-AKm0T5eZA"
+      },
+      "expected": {
+        "steps": [
+          {
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+            "status": "applied",
+            "effective": true,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          },
+          {
+            "eventId": "8911856bf75bcadf7c00a2bfd556364a16a5e9aa055e95822eee988781f7bb7d",
+            "status": "invalid",
+            "effective": false,
+            "roster": [
+              "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+              "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+            ],
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+          }
+        ],
+        "order": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "heads": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "roster": [
+          "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+          "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+        ],
+        "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+        "effective": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ]
+      }
+    }
+  ],
+  "buffered": {
+    "events": [
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "ts": 1700000007000,
+        "deps": [
+          "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f"
+        ],
+        "target": "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "JvEXkkpLYlfPIcdsTfQamlZsLIJQNLvo6rIO8Tq6eVY",
+            "y": "N7fk2R2ILdqTZghSZ89qmJ3B3FyEBIXucjZTDOZFETg"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "Yoa8KVHyiFGgybtO7aCEKE1xJ1WS614_AMbIMUddL-4",
+            "y": "GlgwR3KMXptmYUQjIds-b-8I81wr5XLCHb6AzIedEA8"
+          },
+          "proof": "_O-c927W_u1bol57WP1HcrDk3MSm7Ip8UiUOM1s7ZXnJ3Tt7Bf9lgX9NaGDF6xHJtXYDcpfOsapf6Mz3S6gP6w"
+        },
+        "eventId": "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d",
+        "sig": "PdWPzbmTZkUS5MB4opEqQhdRLnaW3reatW_7dj6FlJ0kx4zITOPDR4Q3bhWPq7aI_fSWnU5CVFXA3hfYzDGprQ"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "ts": 1700000006000,
+        "deps": [
+          "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+        ],
+        "target": "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "SwqrKsnvsV511kXXq_FIx_eZCYFoKWZwZNxVfpcWLRY",
+            "y": "RRUpFAkh8OgPNBiJMHpOL8XQWS1D0nCzM6xAxaUaObY"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "bYQoIfc8MKp_c4hQBnmBIA2Hn26bkado8DWEJt9ppU0",
+            "y": "dJJE3yJq8Tz9ig41EPfGlU9SB8dyuH0mwIRg85_YE4A"
+          },
+          "proof": "MvuJnUteNF7PiycgE65f3lRdB9LCAFB2stFvTYri1KzS_QkO045aTsxvYeAFRlNEwlayR97HKvqhbRygocNadA",
+          "name": "Cat"
+        },
+        "eventId": "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f",
+        "sig": "6ItM33o2pFvY5s5v6n5Nu_L_JkygLUAhfIB4WBgekrgJgQhjvsci3UiQNLr4UenFSttLvUiJfzxHwimGJ3E_FQ"
+      }
+    ],
+    "base": [
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "create",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000000000,
+        "deps": [],
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+            "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+            "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+          },
+          "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+          "name": "Ann"
+        },
+        "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+        "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+      },
+      {
+        "v": 1,
+        "kind": "group_event",
+        "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "type": "add",
+        "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "ts": 1700000000000,
+        "deps": [
+          "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0"
+        ],
+        "target": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "card": {
+          "v": 1,
+          "sign": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "0yRfpqzZDJAQ-GUzPlK9UymjpeUrxzAzb1J4bU1TpMs",
+            "y": "xkUbHyWJI3al-F25m5XlKGiSX0M5jlkZMq8Xv19-hD8"
+          },
+          "dh": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "Cnx8uxG8ZSAPOjs4IM2RcM_E6fRfMjy5kB4hMJz_AVM",
+            "y": "KLqbIY1azSUGPP2Tm_jNMjCxy6aGaLheJURQNQIVFw4"
+          },
+          "proof": "YKzX2HSvKcZIO95xzNezvCGOZoHp3Q9fyVlo6aXxYK14FA2DPjDezHKKOplOQL3Idi1YD3Mz5E2NOXMa81foVQ",
+          "name": "Bob"
+        },
+        "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+        "sig": "Xzl86CYa-FdcXnPVWMUh-49FXu0EGL6W5OKvevFxWFGcK29IaQzmWvtnrhqG6jRWKPxs9fRFSZHrmhxzPc1efQ"
+      }
+    ],
+    "expected": {
+      "steps": [
+        {
+          "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d",
+          "status": "buffered",
+          "effective": false,
+          "roster": [
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        },
+        {
+          "eventId": "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f",
+          "status": "applied",
+          "effective": true,
+          "roster": [
+            "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+            "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f"
+          ],
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀"
+        }
+      ],
+      "order": [
+        "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+        "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f",
+        "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d"
+      ],
+      "heads": [
+        "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d"
+      ],
+      "roster": [
+        "034f06d392d1c2316afc609fc2dacdbe120e7431eb92d9b80d42a26ab672da30",
+        "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+        "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+        "fe70df2d659e052af54fc8aa8a3e556cc272355c8a1755759f2d95a2744d6b7f"
+      ],
+      "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+      "effective": [
+        "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+        "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+        "523bcdcad9e890c7186f9ae23e9086f1f58234548cd01f1b3f26c5c214fb4e1f",
+        "04860ca461e3e0a3704b3263e2cd3bc7d7f7542eb5147b629c8e92f73436069d"
+      ]
+    }
+  },
+  "frames": [
+    {
+      "frame": {
+        "v": 1,
+        "kind": "gmsg",
+        "groupId": "g",
+        "messageId": "m-1",
+        "text": "hi",
+        "clientCreatedAt": 5
+      },
+      "valid": true
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "gmsg",
+        "groupId": "g",
+        "messageId": "m",
+        "text": "",
+        "clientCreatedAt": 1
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "gmsg",
+        "groupId": "g",
+        "messageId": "m",
+        "text": "   ",
+        "clientCreatedAt": 1
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "gmsg",
+        "groupId": "g",
+        "messageId": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+        "text": "x",
+        "clientCreatedAt": 1
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "gmsg",
+        "groupId": "g",
+        "messageId": "m",
+        "text": "x",
+        "clientCreatedAt": 0
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 2,
+        "kind": "gmsg"
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "unknown"
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "group_push",
+        "event": {
+          "v": 1,
+          "kind": "group_event",
+          "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "type": "create",
+          "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+          "ts": 1700000000000,
+          "deps": [],
+          "card": {
+            "v": 1,
+            "sign": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+              "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+            },
+            "dh": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+              "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+            },
+            "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+            "name": "Ann"
+          },
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+          "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+        }
+      },
+      "valid": true
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "group_push",
+        "event": {
+          "v": 1,
+          "kind": "group_event",
+          "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+          "type": "create",
+          "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+          "ts": 1700000000000,
+          "deps": [],
+          "card": {
+            "v": 1,
+            "sign": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+              "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+            },
+            "dh": {
+              "kty": "EC",
+              "crv": "P-256",
+              "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+              "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+            },
+            "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+            "name": "Ann"
+          },
+          "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+          "eventId": "zz",
+          "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+        }
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "group_events",
+        "events": [
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "add",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [
+              "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0"
+            ],
+            "target": "035a3f2dd934b36781d45f93a7a983d9c7fa9bd2d35d18e57e6f14ca6fd8b82d",
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "0yRfpqzZDJAQ-GUzPlK9UymjpeUrxzAzb1J4bU1TpMs",
+                "y": "xkUbHyWJI3al-F25m5XlKGiSX0M5jlkZMq8Xv19-hD8"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "Cnx8uxG8ZSAPOjs4IM2RcM_E6fRfMjy5kB4hMJz_AVM",
+                "y": "KLqbIY1azSUGPP2Tm_jNMjCxy6aGaLheJURQNQIVFw4"
+              },
+              "proof": "YKzX2HSvKcZIO95xzNezvCGOZoHp3Q9fyVlo6aXxYK14FA2DPjDezHKKOplOQL3Idi1YD3Mz5E2NOXMa81foVQ",
+              "name": "Bob"
+            },
+            "eventId": "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa",
+            "sig": "Xzl86CYa-FdcXnPVWMUh-49FXu0EGL6W5OKvevFxWFGcK29IaQzmWvtnrhqG6jRWKPxs9fRFSZHrmhxzPc1efQ"
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "group_events",
+        "events": [
+          {}
+        ]
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "group_events",
+        "events": [
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          },
+          {
+            "v": 1,
+            "kind": "group_event",
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "type": "create",
+            "actor": "df6d37c704b0740e16a4dbadb38192cb8f326630b804de639fb227f908ab49a8",
+            "ts": 1700000000000,
+            "deps": [],
+            "card": {
+              "v": 1,
+              "sign": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "7o7whxCeD-zqaBCl3PKfWkOspirbpQvFV3fWPHYEeu0",
+                "y": "7FXxnJYOIp1XjB0ORD0ykWoEk3jmV_12ze_bAQCe5tQ"
+              },
+              "dh": {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "e6tNRHsBgK9aG6hzKbgIJj9MYT2ZMZBD_qkxDmdbLW4",
+                "y": "JyLK2jM1RAO-u-lyeAPFmb338FCtU3OURH_S9jHID7E"
+              },
+              "proof": "CW06L8ms6x2INyXWCdZ78_TZj-pUXFZfQVLxLs4t-MoBTAFoi1uV_AsEBiM-ij3LKMcxLC423zAhlWsvmOFqBQ",
+              "name": "Ann"
+            },
+            "name": "Café ☕ \"quoted\" \\ back\u0001 😀",
+            "eventId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "sig": "WiPAp-p_quhGAnLY9dsqb1SEDg44tb0DyShbAV2RETbMrUQTu7DGZMcAFrys1vNiUS1B0BEanpZx05FGXK25DA"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "group_have",
+        "groups": [
+          {
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "ids": [
+              "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+              "05aba59ddf4bb74375ae537b6e4a344a74267b0af0d33015d84ddd1764f458aa"
+            ]
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "group_have",
+        "groups": [
+          {
+            "groupId": "31f749e591dce4e1ad343f1b1fda161cd03a3b2ea093841e36751a2f2b68cbb0",
+            "ids": [
+              1
+            ]
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "relay_blob",
+        "hops": 3,
+        "blob": {
+          "v": 1,
+          "to": "a",
+          "from": "b",
+          "epk": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "x",
+            "y": "y"
+          },
+          "iv": "i",
+          "ct": "c",
+          "sig": "s"
+        }
+      },
+      "valid": false
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "relay_blob",
+        "hops": 1,
+        "blob": {
+          "v": 1,
+          "to": "a",
+          "from": "b",
+          "epk": {
+            "kty": "EC",
+            "crv": "P-256",
+            "x": "x",
+            "y": "y"
+          },
+          "iv": "i",
+          "ct": "c",
+          "sig": "s"
+        }
+      },
+      "valid": true
+    },
+    {
+      "frame": {
+        "v": 1,
+        "kind": "relay_blob",
+        "hops": 1,
+        "blob": {
+          "v": 1,
+          "to": "a"
+        }
+      },
+      "valid": false
+    }
+  ]
+}

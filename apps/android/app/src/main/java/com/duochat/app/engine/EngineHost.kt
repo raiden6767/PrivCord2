@@ -1,0 +1,322 @@
+package com.duochat.app.engine
+
+import android.app.Application
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import com.duochat.app.data.SettingsRepository
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Where the running chat engine lives. It belongs to the process, not to the screen: when the screen is closed with
+ * "Keep running in the background" on, the engine (links, relays, Bluetooth mesh) keeps going, and the next screen
+ * picks it up again instead of starting over.
+ */
+object EngineHost {
+    @Volatile var engine: ChatEngineApi? = null
+        private set
+    private var startJob: Job? = null
+    private var stopJob: Job? = null
+    private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var scope: CoroutineScope? = null
+    private var networkWatching = false
+
+    // Activity, service, JobService, and notification actions change ownership on the main thread.
+    @Volatile private var startedScreens = 0
+    val screenStarted get() = startedScreens > 0
+    private var replies = 0
+    private var runnerOwner: Any? = null
+    private var activeChecks = 0
+    // A rotation or a quick trip out of the app closes the screen for a moment: the engine waits before it stops.
+    @Volatile private var idleStop: Job? = null
+    private const val SCREEN_GRACE_MS = 60_000L
+
+    fun startRunner(app: Application, owner: Any) {
+        runnerOwner = owner
+        ensureStarted(app)
+    }
+
+    /** A late destroy from an older service instance must not release the current one's engine. */
+    fun stopRunner(app: Application, owner: Any? = null) {
+        if (owner != null && runnerOwner !== owner) return
+        runnerOwner = null
+        stopIfIdle(app)
+    }
+
+    fun beginBackgroundCheck(app: Application): Boolean {
+        if (runnerOwner != null || screenStarted || activeChecks > 0 || !allowsBackgroundChecks(app)) return false
+        ensureStarted(app)
+        activeChecks++
+        return true
+    }
+
+    fun finishBackgroundCheck(app: Application) {
+        activeChecks--
+        stopIfIdle(app)
+    }
+
+    fun screenOpened() {
+        idleStop?.cancel()
+        idleStop = null
+        startedScreens++
+        if (startedScreens == 1) {
+            BackgroundPolicy.setForeground(true)
+            engine?.onPingPolicyChanged()
+        }
+    }
+
+    fun screenClosed(app: Application) {
+        startedScreens--
+        if (screenStarted) return
+        BackgroundPolicy.setForeground(false)
+        idleStop?.cancel()
+        idleStop = shutdownScope.launch {
+            delay(SCREEN_GRACE_MS)
+            withContext(Dispatchers.Main.immediate) {
+                idleStop = null
+                stopIfIdle(app)
+            }
+        }
+    }
+
+    fun stopIfIdle(app: Application) {
+        val running = runnerOwner != null && SettingsRepository(app).settings.value.keepRunning
+        // Inside the grace period after the screen closed, the grace timer decides (a check or a reply ending then must not stop it early).
+        if (!screenStarted && idleStop?.isActive != true && replies == 0 && !running && !(activeChecks > 0 && allowsBackgroundChecks(app))) stop()
+    }
+
+    private fun allowsBackgroundChecks(app: Application): Boolean = SettingsRepository(app).settings.value.let {
+        it.keepRunning || it.periodicDelivery || it.pushDelivery
+    }
+
+    suspend fun reply(app: Application, conversation: String, text: String) = withContext(Dispatchers.Main.immediate) {
+        replies++
+        var allowSendWindow = false
+        try {
+            val running = ensureStarted(app)
+            startJob?.join()
+            running.send(conversation, text).also { result ->
+                // A background reply needs time to reach the relay even if Android stopped the runner.
+                allowSendWindow = result.isSuccess && !screenStarted
+            }
+        } finally {
+            if (allowSendWindow) shutdownScope.launch {
+                delay(30_000L)
+                withContext(Dispatchers.Main.immediate) { finishReply(app) }
+            } else finishReply(app)
+        }
+    }
+
+    private fun finishReply(app: Application) {
+        replies--
+        stopIfIdle(app)
+    }
+
+    /** Whether the phone has a network at all (from the default-network callback; true until it says otherwise). */
+    @Volatile var online: Boolean = true
+
+    /** Wi-Fi or similar: pings cost less there (see `pingSecondsFor`). */
+    @Volatile var unmetered: Boolean = false
+        private set
+
+    /** A fresh scope for a new engine (same dispatcher the screen's scope used). */
+    fun newScope(): CoroutineScope {
+        scope?.cancel()
+        return CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + survive).also { scope = it }
+    }
+
+    /**
+     * An error in one piece of the engine's background work (one event, one link) must not close the whole app: it is
+     * written down (shown on the next launch, to copy) and the rest keeps running.
+     */
+    @Volatile var app: Application? = null
+    private val survive = CoroutineExceptionHandler { _, error ->
+        android.util.Log.e("EngineHost", "background error", error)
+        app?.let { com.duochat.app.CrashLog.record(it, error, "engine (app kept running)", fatal = false) }
+    }
+
+    /**
+     * Starts the chat engine for this process (the screen and the background service share it). Returns the one that
+     * is already running, if any.
+     */
+    @Synchronized
+    fun ensureStarted(app: Application): ChatEngineApi {
+        engine?.let { return it }
+        val settings = com.duochat.app.data.SettingsRepository(app)
+        val s = settings.settings.value
+        val newScope = newScope()
+        val rust = com.duochat.app.rustcore.RustChatEngine(
+            app = app,
+            scope = newScope,
+            conversationId = com.duochat.app.AppConfig.conversationId,
+            networkConfig = {
+                val now = settings.settings.value
+                com.duochat.app.data.MyServer.overlay(
+                    now.network,
+                    now.servers.map { it to com.duochat.app.data.MyServerState.get(it.base) },
+                )
+            },
+            ownName = { settings.settings.value.displayName },
+            legacyMuted = { settings.settings.value.mutedChats },
+            clearLegacyMuted = { settings.update { copy(mutedChats = emptySet()) } },
+            onNotify = { notice ->
+                val now = settings.settings.value
+                // Also while it runs only for a reply from a notification: a message taken in then is delivered and gone from
+                // the relay, so without a notification nobody would know it came.
+                if (screenStarted || idleStop?.isActive == true || replies > 0 || now.keepRunning && runnerOwner != null || activeChecks > 0 && allowsBackgroundChecks(app)) {
+                    com.duochat.app.notifications.DuoNotifications.showNotice(app, notice, now)
+                }
+            },
+            initialGroupOnly = s.groupOnly,
+        )
+        // Every action a person takes is written to the diagnostic log on its way in.
+        val created: ChatEngineApi = LoggedEngine(rust)
+        // The Rust crypto checks who a server is (its key is pinned when it is added).
+        com.duochat.app.data.MyServer.checker = com.duochat.app.data.RustIdentityChecker
+        engine = created
+        val closing = stopJob
+        startJob = newScope.launch {
+            closing?.join()
+            if (settings.settings.value.mesh) created.setMeshEnabled(true)
+            created.start()
+        }
+        // The servers added with "Use my server": asked again when a login is about to run out.
+        newScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            while (true) {
+                var changed = false
+                // Tor mode: this phone makes no direct request to anyone (the relay sockets go through Tor; this HTTP call
+                // does not), so what a server offers is not asked for. Pinned servers still require a current proof.
+                val servers = if (settings.settings.value.network.torMode) emptyList() else settings.settings.value.servers
+                for (server in servers) {
+                    val before = com.duochat.app.data.MyServerState.get(server.base)
+                    if (!com.duochat.app.data.MyServer.needsRefresh(before)) continue
+                    val after = com.duochat.app.data.MyServer.refresh(server, before, com.duochat.app.data.MyServer::httpGet)
+                    com.duochat.app.data.MyServerState.set(server.base, after)
+                    // A server added before it had an identity (or by an older app) is pinned the first time it proves one.
+                    val id = after.identity
+                    if (id != null && id.state == com.duochat.app.data.ServerIdentity.State.NEW && server.key.isEmpty()) {
+                        settings.update { copy(servers = this.servers.map { if (it.base == server.base && it.key.isEmpty()) it.copy(key = id.key) else it }) }
+                    }
+                    changed = true
+                }
+                if (changed) created.reloadNetwork()
+                kotlinx.coroutines.delay(5 * 60_000L)
+                // Screen closed or quiet for a while: let the relay sockets ping slower.
+                engine?.onPingPolicyChanged()
+            }
+        }
+        watchNetwork(app)
+        BackgroundPolicy.watch(app)
+        // Weekly automatic backups (when turned on): checked a minute after start and then every few hours, with the
+        // screen open or only the background service running.
+        newScope.launch(Dispatchers.IO) {
+            kotlinx.coroutines.delay(60_000)
+            while (true) {
+                runCatching { com.duochat.app.data.AutoBackup.runIfDue(app, { p -> created.exportBackup(p) }) }
+                kotlinx.coroutines.delay(6L * 3600 * 1000)
+            }
+        }
+        return created
+    }
+
+    /** Stops the engine and everything it launched. */
+    fun stop() {
+        val running = engine ?: return
+        val starting = startJob
+        val closing = stopJob
+        engine = null
+        startJob = null
+        starting?.cancel()
+        running.stop()
+        scope?.cancel()
+        scope = null
+        stopJob = shutdownScope.launch {
+            closing?.join()
+            starting?.join()
+            running.awaitStopped()
+        }
+    }
+
+    /** A new network is a reason to retry signaling now instead of waiting out the backoff. Registered once per process. */
+    fun watchNetwork(app: Application) {
+        if (networkWatching) return
+        networkWatching = true
+        runCatching {
+            app.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                private val route = DefaultNetworkTransition<Network>()
+
+                override fun onAvailable(network: Network) {
+                    val changed = route.available(network)
+                    online = true
+                    BackgroundPolicy.refresh()
+                    if (changed) {
+                        Diag.log("net", "default network changed", "")
+                        scope?.launch { engine?.onNetworkAvailable() }
+                    }
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    val validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                    val restored = route.validated(network, validated) ?: return
+                    if (!restored) scope?.launch { engine?.onTransferNetworkChanged() }
+                    val kind = when {
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile data"
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                        else -> "other"
+                    }
+                    unmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                    Diag.log("net", "network capabilities", "kind=$kind validated=$validated")
+                    if (restored) scope?.launch { engine?.onNetworkAvailable() }
+                }
+
+                override fun onLost(network: Network) {
+                    if (!route.lost(network)) return
+                    Diag.log("net", "network lost", "")
+                    online = false
+                    BackgroundPolicy.refresh()
+                    scope?.launch { engine?.onNetworkAvailable() }
+                }
+            })
+        }
+    }
+}
+
+/** Android can report a late loss for the old default after handing over to the new one. */
+internal class DefaultNetworkTransition<T : Any> {
+    private var current: T? = null
+    private var wasConnected = false
+    private var validated: Boolean? = null
+
+    fun available(network: T): Boolean {
+        if (current == network) return false
+        val changed = wasConnected
+        current = network
+        wasConnected = true
+        validated = null
+        return changed
+    }
+
+    fun lost(network: T): Boolean {
+        if (network != current) return false
+        current = null
+        validated = null
+        return true
+    }
+
+    /** Null for stale or duplicate callbacks, true if a network that was unvalidated now has internet. */
+    fun validated(network: T, online: Boolean): Boolean? {
+        if (network != current || online == validated) return null
+        val restored = validated == false && online
+        validated = online
+        return restored
+    }
+}

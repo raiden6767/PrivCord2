@@ -1,0 +1,68 @@
+[package]
+name = "duochat"
+version = "0.1.0"
+description = "PrivCord private messenger"
+authors = ["anandkrishna1900"]
+license-file = "../../../LICENSE"
+edition = "2021"
+rust-version = "1.77.2"
+
+[lib]
+name = "duochat_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-notification = "2"
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# The Rust engine, hosted in the shell (milestone M7; docs/rust/M7_DESKTOP_PLAN.md).
+privcord-desktop-host = { path = "../../../crates/privcord-desktop-host", features = ["tls"] }
+privcord-ffi = { path = "../../../crates/privcord-ffi" }
+privcord-domain = { path = "../../../crates/privcord-domain" }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+# For mic_permission.rs: the versions Tauri itself uses, so nothing new is built.
+webview2-com = "0.39"
+windows-core = "0.62"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+# The tray (close to tray, start at login, one window at a time).
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies.tauri-plugin-single-instance]
+version = "2"
+
+# In-app updates (Windows): checks the signed latest.json on our release, downloads and runs the installer.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies.tauri-plugin-updater]
+version = "2"
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies.tauri-plugin-autostart]
+version = "2"
+
+# Ctrl+Alt+D brings the app to the front from anywhere.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies.tauri-plugin-global-shortcut]
+version = "2"
+
+# Bluetooth LE central (desktop only). UNTESTED on hardware; see docs/BLE_TRANSPORT.md.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+btleplug = "=0.13.5"
+futures = "0.3"
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+uuid = "1"
+
+# Smaller, faster release builds: whole-program optimisation, one codegen unit, no symbol table.
+# (Panics still unwind: the FFI layer catches them instead of aborting the app.)
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

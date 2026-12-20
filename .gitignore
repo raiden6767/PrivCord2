@@ -1,0 +1,46 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Build output
+site/src/changelog.json
+dist/
+build/
+target/
+.gradle/
+apps/android/local.properties
+apps/android/.idea/
+apps/android/**/build/
+*.apk
+*.aab
+*.keystore
+*.jks
+
+# Data a locally run server writes next to where it was started
+crates/**/data/
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+apps/desktop/.env
+apps/desktop/.env.*
+!apps/desktop/.env.example
+apps/android/google-services.json
+apps/android/app/google-services.json
+serviceAccount*.json
+*service-account*.json
+
+# Local data / logs
+*.log
+ui-debug.log
+apps/desktop/src-tauri/gen/
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+apps/android/.kotlin/
+apps/android/app/src/main/jniLibs/
+!apps/android/keystore/debug.keystore

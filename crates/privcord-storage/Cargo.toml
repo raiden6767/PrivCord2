@@ -1,0 +1,23 @@
+[package]
+name = "privcord-storage"
+description = "SQLite implementation of the engine's Storage port: versioned schema, atomic batches, integrity checks, backup before migration."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+privcord-domain.workspace = true
+privcord-ports.workspace = true
+rusqlite.workspace = true
+zeroize.workspace = true
+fs4 = { version = "1", default-features = false }
+
+[dev-dependencies]
+getrandom.workspace = true
+tempfile = "3"
+rusqlite.workspace = true
+zeroize.workspace = true

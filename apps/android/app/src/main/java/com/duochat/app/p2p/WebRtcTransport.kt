@@ -1,0 +1,661 @@
+package com.duochat.app.p2p
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import com.duochat.app.data.ConnectionPath
+import com.duochat.app.data.classifyConnectionPath
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import org.webrtc.DataChannel
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RTCStatsReport
+import org.webrtc.RtpReceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import java.nio.ByteBuffer
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+class WebRtcTransport(
+    private val context: Context,
+    private val iceServers: List<PeerConnection.IceServer>,
+    internal val forceRelay: Boolean,
+    private val handlers: Handlers,
+) : LinkTransport {
+    interface Handlers {
+        fun onOpen()
+        fun onClose()
+        fun onFrame(data: String)
+        fun onError(message: String)
+        /** One binary game frame arrived, on the reliable channel if [reliable]. */
+        fun onGameFrame(reliable: Boolean, data: ByteArray)
+        /** One of this peer's game channels opened. */
+        fun onGameChannelOpen(reliable: Boolean)
+        /** One of this peer's game channels closed (the chat channel is unaffected). */
+        fun onGameChannelClosed(reliable: Boolean)
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile private var peerConnection: PeerConnection? = null
+    @Volatile private var dataChannel: DataChannel? = null
+    @Volatile private var gameReliableChannel: DataChannel? = null
+    @Volatile private var gameUnreliableChannel: DataChannel? = null
+    @Volatile private var closedByUs = false
+    // Scope signaling retries to this connection. A duplicate from a second relay must not replace it.
+    @Volatile var incomingOffer: String? = null
+        private set
+    @Volatile var localAnswer: String? = null
+        private set
+    private val iceChanges = java.util.concurrent.atomic.AtomicLong()
+    private val iceGatherLock = Any()
+    private var iceGatherContinuation: kotlinx.coroutines.CancellableContinuation<Unit>? = null
+
+    /** What the last offer or answer contained and how ICE ended up; used only to explain failures. */
+    @Volatile var lastCandidates: com.duochat.app.data.CandidateCounts? = null
+        private set
+    @Volatile var iceState: String? = null
+        private set
+
+    @Volatile
+    override var isOpen: Boolean = false
+        private set
+
+    suspend fun createOffer(): String {
+        close()
+        closedByUs = false
+        val pc = createPeerConnection()
+        val init = DataChannel.Init().apply { ordered = true }
+        val channel = pc.createDataChannel("duochat", init)
+        bindChannel(channel)
+        val offer = pc.createOfferSuspending()
+        stillOurs(pc)
+        pc.setLocalDescriptionSuspending(offer)
+        stillOurs(pc)
+        val gathered = waitForIceGathering(pc)
+        stillOurs(pc)
+        return (pc.localDescription?.description
+            ?: throw IllegalStateException("Failed to create a connection offer.")).also {
+            lastCandidates = com.duochat.app.data.countSdpCandidates(it)
+            if (!gathered) logIceGatherTimeout(lastCandidates)
+        }
+    }
+
+    suspend fun acceptOffer(offerSdp: String): String {
+        close()
+        closedByUs = false
+        incomingOffer = offerSdp
+        val pc = createPeerConnection()
+        pc.setRemoteDescriptionSuspending(
+            SessionDescription(SessionDescription.Type.OFFER, offerSdp),
+        )
+        stillOurs(pc)
+        val answer = pc.createAnswerSuspending()
+        stillOurs(pc)
+        pc.setLocalDescriptionSuspending(answer)
+        stillOurs(pc)
+        val gathered = waitForIceGathering(pc)
+        stillOurs(pc)
+        return (pc.localDescription?.description
+            ?: throw IllegalStateException("Failed to create a connection answer.")).also {
+            if (!closedByUs && !isOpen) localAnswer = it
+            lastCandidates = com.duochat.app.data.countSdpCandidates(it)
+            if (!gathered) logIceGatherTimeout(lastCandidates)
+        }
+    }
+
+    /**
+     * Each WebRTC step waits, and close() may free the connection meanwhile (a second offer, the network changing). Touching
+     * a freed connection crashes in native code, so stop the attempt instead; callers drop a failed attempt.
+     */
+    private fun stillOurs(pc: PeerConnection) {
+        if (closedByUs || peerConnection !== pc) throw kotlinx.coroutines.CancellationException("The connection was closed.")
+    }
+
+    suspend fun applyAnswer(answerSdp: String) {
+        val pc = peerConnection ?: throw IllegalStateException("No pending connection offer.")
+        pc.setRemoteDescriptionSuspending(
+            SessionDescription(SessionDescription.Type.ANSWER, answerSdp),
+        )
+    }
+
+    /**
+     * Linked play: add the two binary game channels to the *live* connection
+     * and offer again. The chat channel, ICE and the peer are untouched; the
+     * new description goes to the friend through the existing signaling.
+     */
+    suspend fun beginGameRenegotiation(): String {
+        val pc = peerConnection ?: throw IllegalStateException("No live connection to add game channels to.")
+        if (gameReliableChannel == null) {
+            val init = DataChannel.Init().apply { ordered = true }
+            bindGameChannel(pc.createDataChannel(GAME_CHANNEL_RELIABLE, init), true)
+        }
+        if (gameUnreliableChannel == null) {
+            val init = DataChannel.Init().apply {
+                ordered = false
+                maxRetransmits = 0
+            }
+            bindGameChannel(pc.createDataChannel(GAME_CHANNEL_UNRELIABLE, init), false)
+        }
+        stillOurs(pc)
+        val offer = pc.createOfferSuspending()
+        stillOurs(pc)
+        pc.setLocalDescriptionSuspending(offer)
+        stillOurs(pc)
+        waitForIceGathering(pc)
+        stillOurs(pc)
+        return pc.localDescription?.description
+            ?: throw IllegalStateException("Failed to create a game renegotiation offer.")
+    }
+
+    /** Linked play, answering side: take the friend's renegotiation offer on the live connection. */
+    suspend fun acceptGameRenegotiation(offerSdp: String): String {
+        val pc = peerConnection ?: throw IllegalStateException("No live connection to renegotiate.")
+        pc.setRemoteDescriptionSuspending(
+            SessionDescription(SessionDescription.Type.OFFER, offerSdp),
+        )
+        stillOurs(pc)
+        val answer = pc.createAnswerSuspending()
+        stillOurs(pc)
+        pc.setLocalDescriptionSuspending(answer)
+        stillOurs(pc)
+        waitForIceGathering(pc)
+        stillOurs(pc)
+        return pc.localDescription?.description
+            ?: throw IllegalStateException("Failed to create a game renegotiation answer.")
+    }
+
+    /** Linked play, offering side: apply the renegotiation answer. */
+    suspend fun applyGameAnswer(answerSdp: String) {
+        val pc = peerConnection ?: throw IllegalStateException("No live connection to renegotiate.")
+        pc.setRemoteDescriptionSuspending(
+            SessionDescription(SessionDescription.Type.ANSWER, answerSdp),
+        )
+    }
+
+    /**
+     * Waits while the channel's buffer is full. A slow connection is not an error: the wait only gives up (and the link
+     * closes) when the buffer has not gone down at all for a minute.
+     */
+    override suspend fun awaitWritable(): Boolean {
+        val channel = dataChannel ?: return false
+        var lastLevel = Long.MAX_VALUE
+        var pollMs = 15L
+        var lastProgressAt = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            // Detach under the same lock in close(), before disposing native resources.
+            val level = synchronized(this) {
+                if (!isOpen || dataChannel !== channel) return false
+                channel.bufferedAmount()
+            }
+            if (level <= HIGH_WATER_BYTES) return true
+            val now = android.os.SystemClock.elapsedRealtime()
+            if (level < lastLevel) {
+                lastProgressAt = now
+                pollMs = 15L
+            } else {
+                // Avoid waking 66 times per second while the network is stalled.
+                pollMs = minOf(250L, pollMs * 2)
+            }
+            lastLevel = level
+            if (now - lastProgressAt > STALL_LIMIT_MS) return false
+            kotlinx.coroutines.delay(pollMs)
+        }
+    }
+
+    @Synchronized
+    override fun sendJson(value: String): Boolean {
+        val channel = dataChannel ?: return false
+        return try {
+            channel.send(
+                DataChannel.Buffer(
+                    ByteBuffer.wrap(value.toByteArray(Charsets.UTF_8)),
+                    false,
+                ),
+            )
+        } catch (error: Exception) {
+            handlers.onError("Direct send failed: ${error.message}")
+            false
+        }
+    }
+
+    /**
+     * Send one binary game frame. False means it could not be taken (channel
+     * missing/closed, or a reliable frame behind a full buffer); a dropped
+     * stale *unreliable* frame still returns true, by contract with the engine.
+     */
+    @Synchronized
+    fun sendGame(data: ByteArray, reliable: Boolean): Boolean {
+        val channel = (if (reliable) gameReliableChannel else gameUnreliableChannel) ?: return false
+        if (channel.state() != DataChannel.State.OPEN) return false
+        if (!reliable && channel.bufferedAmount() > GAME_UNRELIABLE_HIGH_WATER) return true
+        if (reliable && channel.bufferedAmount() > GAME_RELIABLE_HIGH_WATER) return false
+        return try {
+            channel.send(DataChannel.Buffer(ByteBuffer.wrap(data), true))
+        } catch (error: Exception) {
+            handlers.onError("Direct game send failed: ${error.message}")
+            false
+        }
+    }
+
+    fun isGameOpen(reliable: Boolean): Boolean =
+        (if (reliable) gameReliableChannel else gameUnreliableChannel)?.state() == DataChannel.State.OPEN
+
+    /** Close just the game channels (the chat channel stays up). */
+    fun closeGameChannels() {
+        val detached = synchronized(this) {
+            val list = listOfNotNull(gameReliableChannel, gameUnreliableChannel)
+            gameReliableChannel = null
+            gameUnreliableChannel = null
+            list
+        }
+        detached.forEach { channel ->
+            try {
+                channel.unregisterObserver()
+                channel.close()
+                channel.dispose()
+            } catch (_: Exception) {
+                // Ignore double-close.
+            }
+        }
+    }
+
+    /**
+     * Reads the nominated ICE candidate pair and classifies it. Returns null if
+     * stats are not available yet. Never inferred from configuration.
+     */
+    override suspend fun connectionPath(): ConnectionPath? {
+        val pc = peerConnection ?: return null
+        val report = withTimeoutOrNull(3_000) {
+            suspendCancellableCoroutine<RTCStatsReport?> { continuation ->
+                pc.getStats { result -> if (continuation.isActive) continuation.resume(result) }
+            }
+        } ?: return null
+        val stats = report.statsMap
+        val selectedId = stats.values.firstOrNull { it.type == "transport" }
+            ?.members?.get("selectedCandidatePairId") as? String
+        val pair = stats[selectedId]
+            ?: stats.values.firstOrNull {
+                it.type == "candidate-pair" &&
+                    it.members["state"] == "succeeded" &&
+                    it.members["nominated"] == true
+            }
+            ?: return null
+        val local = stats[pair.members["localCandidateId"] as? String]
+            ?.members?.get("candidateType") as? String
+        val remote = stats[pair.members["remoteCandidateId"] as? String]
+            ?.members?.get("candidateType") as? String
+        return classifyConnectionPath(local, remote)
+    }
+
+    override fun close() {
+        val (detached, detachedPc, detachedGame) = synchronized(this) {
+            closedByUs = true
+            incomingOffer = null
+            localAnswer = null
+            isOpen = false
+            iceChanges.incrementAndGet()
+            iceState = null
+            // Taken under the lock so two close() calls at once can't both free it.
+            Triple(
+                dataChannel.also { dataChannel = null },
+                peerConnection.also { peerConnection = null },
+                listOfNotNull(
+                    gameReliableChannel.also { gameReliableChannel = null },
+                    gameUnreliableChannel.also { gameUnreliableChannel = null },
+                ),
+            )
+        }
+        val gather = synchronized(iceGatherLock) {
+            iceGatherContinuation.also { iceGatherContinuation = null }
+        }
+        gather?.cancel()
+        detached?.let { channel ->
+            try {
+                channel.unregisterObserver()
+                channel.close()
+                channel.dispose()
+            } catch (_: Exception) {
+                // Ignore double-close.
+            }
+        }
+        detachedGame.forEach { channel ->
+            try {
+                channel.unregisterObserver()
+                channel.close()
+                channel.dispose()
+            } catch (_: Exception) {
+                // Ignore double-close.
+            }
+        }
+        detachedPc?.let { pc ->
+            try {
+                pc.close()
+                pc.dispose()
+            } catch (_: Exception) {
+                // Ignore double-close.
+            }
+        }
+    }
+
+    private fun createPeerConnection(): PeerConnection {
+        val configuration = PeerConnection.RTCConfiguration(iceServers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            if (forceRelay) iceTransportsType = PeerConnection.IceTransportsType.RELAY
+        }
+        val pc = PeerConnectionFactoryHolder.factory(context).createPeerConnection(
+            configuration,
+            object : PeerConnection.Observer {
+                override fun onSignalingChange(state: PeerConnection.SignalingState?) = Unit
+
+                override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+                    if (closedByUs || state == null || iceState == state.name.lowercase()) return
+                    val change = iceChanges.incrementAndGet()
+                    iceState = state.name.lowercase()
+                    // The network under the link went away (Wi-Fi <-> mobile, out of range). A blip comes back within a
+                    // few seconds; if it has not, close now so the engine dials again over what is there, instead of
+                    // waiting out the 14 s silence that would otherwise end it.
+                    if (state == PeerConnection.IceConnectionState.FAILED) {
+                        mainHandler.post { if (!closedByUs && iceChanges.get() == change) handlers.onClose() }
+                    } else if (state == PeerConnection.IceConnectionState.DISCONNECTED) {
+                        mainHandler.postDelayed({
+                            if (!closedByUs && iceChanges.get() == change && iceState == "disconnected") handlers.onClose()
+                        }, DISCONNECTED_GRACE_MS)
+                    }
+                }
+
+                override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+
+                override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
+                    if (state == PeerConnection.IceGatheringState.COMPLETE) {
+                        finishIceGathering()
+                    }
+                }
+
+                override fun onIceCandidate(candidate: IceCandidate?) {
+                    if (candidate == null) {
+                        finishIceGathering()
+                    }
+                }
+
+                override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
+
+                override fun onAddStream(stream: MediaStream?) = Unit
+
+                override fun onRemoveStream(stream: MediaStream?) = Unit
+
+                override fun onDataChannel(channel: DataChannel?) {
+                    val ch = channel ?: return
+                    // Demultiplex by label: chat keeps its exact old behaviour,
+                    // game channels report separately, anything else is not ours.
+                    when (ch.label()) {
+                        GAME_CHANNEL_RELIABLE -> bindGameChannel(ch, true)
+                        GAME_CHANNEL_UNRELIABLE -> bindGameChannel(ch, false)
+                        "duochat" -> bindChannel(ch)
+                        else -> try {
+                            ch.close()
+                            ch.dispose()
+                        } catch (_: Exception) {
+                            // Ignore.
+                        }
+                    }
+                }
+
+                override fun onRenegotiationNeeded() = Unit
+
+                override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) = Unit
+
+                override fun onConnectionChange(newState: PeerConnection.PeerConnectionState?) {
+                    if (
+                        (newState == PeerConnection.PeerConnectionState.FAILED ||
+                            newState == PeerConnection.PeerConnectionState.CLOSED) &&
+                        !closedByUs
+                    ) {
+                        mainHandler.post { handlers.onClose() }
+                    }
+                }
+            },
+        ) ?: throw IllegalStateException("Could not create a peer connection.")
+        peerConnection = pc
+        return pc
+    }
+
+    private fun bindChannel(channel: DataChannel) {
+        dataChannel = channel
+        channel.registerObserver(
+            object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previousAmount: Long) = Unit
+
+                override fun onStateChange() {
+                    if (dataChannel !== channel || closedByUs) return
+                    when (channel.state()) {
+                        DataChannel.State.OPEN -> {
+                            isOpen = true
+                            localAnswer = null
+                            mainHandler.post { if (dataChannel === channel && isOpen) handlers.onOpen() }
+                        }
+
+                        DataChannel.State.CLOSED -> {
+                            isOpen = false
+                            if (!closedByUs) mainHandler.post { if (dataChannel === channel) handlers.onClose() }
+                        }
+
+                        else -> Unit
+                    }
+                }
+
+                override fun onMessage(buffer: DataChannel.Buffer) {
+                    val data = buffer.data
+                    val bytes = ByteArray(data.remaining())
+                    data.get(bytes)
+                    val text = String(bytes, Charsets.UTF_8)
+                    mainHandler.post { if (dataChannel === channel) handlers.onFrame(text) }
+                }
+            },
+        )
+    }
+
+    private fun bindGameChannel(channel: DataChannel, reliable: Boolean) {
+        if (reliable) gameReliableChannel = channel else gameUnreliableChannel = channel
+        fun current() = if (reliable) gameReliableChannel else gameUnreliableChannel
+        channel.registerObserver(
+            object : DataChannel.Observer {
+                override fun onBufferedAmountChange(previousAmount: Long) = Unit
+
+                override fun onStateChange() {
+                    if (current() !== channel || closedByUs) return
+                    when (channel.state()) {
+                        DataChannel.State.OPEN -> mainHandler.post {
+                            if (current() === channel) handlers.onGameChannelOpen(reliable)
+                        }
+
+                        DataChannel.State.CLOSED -> mainHandler.post {
+                            if (current() === channel) handlers.onGameChannelClosed(reliable)
+                        }
+
+                        else -> Unit
+                    }
+                }
+
+                override fun onMessage(buffer: DataChannel.Buffer) {
+                    if (!buffer.binary) return
+                    val data = buffer.data
+                    val bytes = ByteArray(data.remaining())
+                    data.get(bytes)
+                    mainHandler.post { if (current() === channel) handlers.onGameFrame(reliable, bytes) }
+                }
+            },
+        )
+    }
+
+    private suspend fun waitForIceGathering(pc: PeerConnection): Boolean {
+        if (pc.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE) return true
+        return withTimeoutOrNull(ICE_GATHER_TIMEOUT_MS) {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                synchronized(iceGatherLock) { iceGatherContinuation = continuation }
+                continuation.invokeOnCancellation {
+                    synchronized(iceGatherLock) {
+                        if (iceGatherContinuation === continuation) iceGatherContinuation = null
+                    }
+                }
+                // Gathering may finish between the first state check and installing the continuation.
+                if (pc.iceGatheringState() == PeerConnection.IceGatheringState.COMPLETE) finishIceGathering()
+            }
+            true
+        } ?: false
+    }
+
+    private fun finishIceGathering() {
+        val continuation = synchronized(iceGatherLock) {
+            iceGatherContinuation.also { iceGatherContinuation = null }
+        }
+        if (continuation?.isActive == true) continuation.resume(Unit)
+    }
+
+    private fun logIceGatherTimeout(candidates: com.duochat.app.data.CandidateCounts?) {
+        com.duochat.app.engine.Diag.log(
+            "link",
+            "ICE candidate gathering timed out",
+            candidates?.let { "host=${it.host} srflx=${it.srflx} relay=${it.relay}" } ?: "no local description",
+        )
+    }
+
+    private suspend fun PeerConnection.createOfferSuspending(): SessionDescription =
+        suspendCancellableCoroutine { continuation ->
+            createOffer(
+                object : SdpObserver {
+                    override fun onCreateSuccess(sdp: SessionDescription?) {
+                        if (sdp != null && continuation.isActive) continuation.resume(sdp)
+                        else if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                IllegalStateException("Failed to create a connection offer."),
+                            )
+                        }
+                    }
+
+                    override fun onCreateFailure(error: String?) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                IllegalStateException(error ?: "Offer creation failed."),
+                            )
+                        }
+                    }
+
+                    override fun onSetSuccess() = Unit
+                    override fun onSetFailure(error: String?) = Unit
+                },
+                MediaConstraints(),
+            )
+        }
+
+    private suspend fun PeerConnection.createAnswerSuspending(): SessionDescription =
+        suspendCancellableCoroutine { continuation ->
+            createAnswer(
+                object : SdpObserver {
+                    override fun onCreateSuccess(sdp: SessionDescription?) {
+                        if (sdp != null && continuation.isActive) continuation.resume(sdp)
+                        else if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                IllegalStateException("Failed to create a connection answer."),
+                            )
+                        }
+                    }
+
+                    override fun onCreateFailure(error: String?) {
+                        if (continuation.isActive) {
+                            continuation.resumeWithException(
+                                IllegalStateException(error ?: "Answer creation failed."),
+                            )
+                        }
+                    }
+
+                    override fun onSetSuccess() = Unit
+                    override fun onSetFailure(error: String?) = Unit
+                },
+                MediaConstraints(),
+            )
+        }
+
+    private suspend fun PeerConnection.setLocalDescriptionSuspending(
+        description: SessionDescription,
+    ) = suspendCancellableCoroutine<Unit> { continuation ->
+        setLocalDescription(
+            object : SdpObserver {
+                override fun onCreateSuccess(sdp: SessionDescription?) = Unit
+                override fun onCreateFailure(error: String?) = Unit
+                override fun onSetSuccess() {
+                    if (continuation.isActive) continuation.resume(Unit)
+                }
+
+                override fun onSetFailure(error: String?) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            IllegalStateException(error ?: "Could not apply the local description."),
+                        )
+                    }
+                }
+            },
+            description,
+        )
+    }
+
+    private suspend fun PeerConnection.setRemoteDescriptionSuspending(
+        description: SessionDescription,
+    ) = suspendCancellableCoroutine<Unit> { continuation ->
+        setRemoteDescription(
+            object : SdpObserver {
+                override fun onCreateSuccess(sdp: SessionDescription?) = Unit
+                override fun onCreateFailure(error: String?) = Unit
+                override fun onSetSuccess() {
+                    if (continuation.isActive) continuation.resume(Unit)
+                }
+
+                override fun onSetFailure(error: String?) {
+                    if (continuation.isActive) {
+                        continuation.resumeWithException(
+                            IllegalStateException(error ?: "Could not apply the remote description."),
+                        )
+                    }
+                }
+            },
+            description,
+        )
+    }
+}
+
+private object PeerConnectionFactoryHolder {
+    @Volatile
+    private var peerConnectionFactory: PeerConnectionFactory? = null
+
+    fun factory(context: Context): PeerConnectionFactory = peerConnectionFactory ?: synchronized(this) {
+        peerConnectionFactory ?: run {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                    .createInitializationOptions(),
+            )
+            PeerConnectionFactory.builder().createPeerConnectionFactory().also { peerConnectionFactory = it }
+        }
+    }
+}
+
+/** The reliable binary game channel added by renegotiation (linked play). */
+private const val GAME_CHANNEL_RELIABLE = "duochat-game"
+/** The unordered, no-retransmit game channel for snapshots and inputs. */
+private const val GAME_CHANNEL_UNRELIABLE = "duochat-game-unrel"
+// An unreliable frame behind more buffer than this is stale before it sends:
+// dropping it (still "taken") beats queueing a snapshot nobody can use.
+private const val GAME_UNRELIABLE_HIGH_WATER = 256_000L
+// A reliable frame is never dropped silently: past this the caller takes the
+// channel down and reopens it with a resync instead.
+private const val GAME_RELIABLE_HIGH_WATER = 1_000_000L
+
+/** How long a link may stay ICE-disconnected before it is given up (a short blip recovers well within this). */
+private const val DISCONNECTED_GRACE_MS = 4_000L
+/** Give STUN and TURN allocations enough time to finish before sending a non-trickle SDP offer or answer. */
+private const val ICE_GATHER_TIMEOUT_MS = 12_000L
+private const val HIGH_WATER_BYTES = 1_000_000L
+private const val STALL_LIMIT_MS = 60_000L
