@@ -1268,6 +1268,8 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
     var needsToken by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val canDiscover = settings.network.transportMode.allowsInternet && !settings.network.torMode
+    val latestCanDiscover by androidx.compose.runtime.rememberUpdatedState(canDiscover)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     SectionTitle("Use my server")
     Text(
@@ -1323,14 +1325,14 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
             )
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        if (settings.network.torMode) {
+        if (!canDiscover) {
             Text(
-                "Private mode (Tor) is on: the app will not contact the server directly to look it up. Turn it off to add a server.",
+                "The current connection mode pauses server discovery.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
         Button(
-            enabled = !busy && address.isNotBlank() && !settings.network.torMode,
+            enabled = !busy && address.isNotBlank() && canDiscover,
             onClick = {
                 busy = true
                 error = null
@@ -1342,7 +1344,10 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
                     val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         runCatching {
                             com.duochat.app.data.MyServer.discover(
-                                input, suppliedToken, com.duochat.app.data.MyServer::httpGet,
+                                input, suppliedToken, { url, supplied ->
+                                    check(latestCanDiscover)
+                                    com.duochat.app.data.MyServer.httpGet(url, supplied)
+                                },
                                 pinned = prior?.key.orEmpty(), capabilitiesRequired = prior?.capabilitiesRequired == true,
                                 configuredBase = prior?.base,
                             )

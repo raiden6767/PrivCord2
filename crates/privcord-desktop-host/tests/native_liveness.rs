@@ -79,17 +79,17 @@ fn offline_mode_suspends_configured_relays_until_automatic_resumes() {
     let s = start(port, Timing::new(200, 1_200, 60_000));
     wait_for("automatic mode never connected", 5, || s.online());
 
-    let config = |mode| {
-        format!(
-            r#"{{"transportMode":"{mode}","signaling":[{{"kind":"relay","url":"ws://127.0.0.1:{port}"}}]}}"#
-        )
-    };
-    s.configure(&config("OFFLINE_ONLY"), None);
+    let offline = format!(
+        r#"{{"transportMode":"BLUETOOTH_ONLY","transportPolicy":{{"version":1,"mode":"OFFLINE_ONLY"}},"signaling":[{{"kind":"relay","url":"ws://127.0.0.1:{port}"}}]}}"#
+    );
+    s.configure(&offline, None);
     wait_for("offline mode kept signaling online", 5, || !s.online());
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(seen.load(Ordering::SeqCst), 1);
 
-    s.configure(&config("AUTOMATIC"), None);
+    let automatic =
+        format!(r#"{{"signaling":[{{"kind":"relay","url":"ws://127.0.0.1:{port}"}}]}}"#);
+    s.configure(&automatic, None);
     wait_for("automatic mode did not reconnect", 5, || s.online());
     assert_eq!(seen.load(Ordering::SeqCst), 2);
 }

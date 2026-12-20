@@ -131,7 +131,7 @@ class SettingsRepository(context: Context) {
         val sealed = prefs.getString(SEALED, null)
         if (sealed != null) {
             val parsed = open(sealed) ?: if (loadFailed) open(sealed) else null
-            return parsed ?: AppSettings(network = AppConfig.defaultNetworkConfig())
+            return parsed ?: AppSettings(network = NetworkConfig.fromJson("", AppConfig.defaultNetworkConfig()))
         }
         // An older version kept each setting as plain text: read them once and keep them encrypted from now on.
         val legacy = loadLegacy()
@@ -182,7 +182,10 @@ class SettingsRepository(context: Context) {
             updateChecks = o.optBoolean("updateChecks", true),
             updateSnoozedUntil = o.optLong("updateSnoozedUntil", 0L),
             updateSnoozedFor = o.optInt("updateSnoozedFor", 0),
-            network = NetworkConfig.fromJson(o.optString("network", "").ifEmpty { null }, fallback = AppConfig.defaultNetworkConfig()),
+            network = NetworkConfig.fromJson(
+                if (o.has("network")) (o.opt("network") as? String).orEmpty() else null,
+                fallback = AppConfig.defaultNetworkConfig(),
+            ),
             servers = MyServer.fromJson(o.optJSONArray("servers")),
         )
     }

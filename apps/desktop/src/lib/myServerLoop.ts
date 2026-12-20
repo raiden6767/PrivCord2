@@ -1,13 +1,15 @@
 import { refresh, needsRefresh } from './myServer';
-import { loadMyServers, saveMyServers, serverInfo, setServerInfo } from './network';
+import { fetchSavedServer, loadMyServers, saveMyServers, serverDiscoveryAllowed, serverInfo, setServerInfo } from './network';
 
 /** Asks every saved server for what it offers when that is due. Returns whether anything changed. */
 export async function refreshMyServers(force = false, onResult?: () => void): Promise<boolean> {
+  if (!serverDiscoveryAllowed()) return false;
   // The saved list is capped. Publish each result as it arrives so a slow endpoint cannot block another route.
   const results = await Promise.all(loadMyServers().map(async (saved) => {
     const before = serverInfo(saved.base);
     if (!force && !needsRefresh(before)) return false;
-    const info = await refresh(saved, before, (url, init) => fetch(url, init));
+    const info = await refresh(saved, before, fetchSavedServer);
+    if (!serverDiscoveryAllowed()) return false;
     const entries = loadMyServers();
     const current = entries.find((s) => s.base === saved.base);
     if (!current || current.token !== saved.token || current.key !== saved.key

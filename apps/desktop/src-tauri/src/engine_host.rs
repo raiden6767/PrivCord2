@@ -145,7 +145,7 @@ fn saved_network_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 }
 
 fn apply_network(app: &AppHandle, saved: &Value) {
-    let network = saved.get("network").and_then(Value::as_str).unwrap_or("{}");
+    let network = saved.get("network").and_then(Value::as_str).unwrap_or("");
     let config = NetworkConfig::parse(Some(network));
     let tor = crate::tor_active();
     native(app).configure(network, tor.then(|| crate::TOR_PROXY.to_owned()));
@@ -221,10 +221,8 @@ fn network_file_key(create: bool) -> Option<[u8; 32]> {
 /// What the page keeps as settings ("settings", "network"), saved encrypted so nothing of them sits on disk as plain text.
 #[tauri::command]
 pub fn settings_get(app: AppHandle, name: String) -> Result<Option<String>, String> {
-    let (Some(dir), Some(key)) = (app.path().app_data_dir().ok(), network_file_key(false)) else {
-        return Ok(None);
-    };
-    Ok(sealed_file::read_blob(&dir, &key, &name))
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    sealed_file::read_blob(&dir, network_file_key(false).as_ref(), &name)
 }
 
 #[tauri::command]
@@ -578,9 +576,21 @@ pub async fn engine_start(app: AppHandle, state: State<'_, EngineState>) -> Resu
     if let Some(saved) = saved_network(&app_for_network)
         .filter(|s| s.get("base_only").and_then(Value::as_bool) == Some(true))
     {
-        apply_network(&app_for_network, &saved);
-    } else if let Some(host) = host_of(&app_for_network) {
-        let _ = host.set_lan_enabled(!crate::tor_active());
+        let cached_mode =
+            NetworkConfig::parse(saved.get("network").and_then(Value::as_str)).transport_mode;
+        let settings = settings_get(app_for_network.clone(), "network".to_owned());
+        let matches_settings = match settings {
+            Ok(Some(raw)) => NetworkConfig::parse(Some(&raw)).transport_mode == cached_mode,
+            Ok(None) => true,
+            Err(_) => false,
+        };
+        if matches_settings {
+            apply_network(&app_for_network, &saved);
+        } else {
+            apply_network(&app_for_network, &json!({ "network": "" }));
+        }
+    } else {
+        apply_network(&app_for_network, &json!({ "network": "" }));
     }
     Ok(())
 }

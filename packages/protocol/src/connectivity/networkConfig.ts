@@ -68,16 +68,30 @@ export function isIceUrl(value: string, schemes: string[]): boolean {
   return m !== null && schemes.includes(m[1]!.toLowerCase());
 }
 
-/** Tolerant parser: bad entries are dropped, a bad blob falls back to defaults. */
+/** Older clients understand the restrictive top-level mode even when they ignore the new policy. */
+export function serializeNetworkConfig(config: NetworkConfig): string {
+  const mode = config.transportMode;
+  if (mode === 'OFFLINE_ONLY' || mode === 'BATTERY_SAVER') {
+    return JSON.stringify({
+      ...config,
+      transportMode: mode === 'OFFLINE_ONLY' ? 'BLUETOOTH_ONLY' : 'INTERNET_ONLY',
+      transportPolicy: { version: 1, mode },
+    });
+  }
+  return JSON.stringify(config);
+}
+
+/** Drop bad entries. An unreadable saved policy must never enable internet or LAN. */
 export function parseNetworkConfig(raw: string | null | undefined): NetworkConfig {
-  if (!raw) return structuredClone(DEFAULT_NETWORK_CONFIG);
+  if (raw == null) return structuredClone(DEFAULT_NETWORK_CONFIG);
+  const restricted = () => ({ ...structuredClone(DEFAULT_NETWORK_CONFIG), bluetooth: false, transportMode: 'BLUETOOTH_ONLY' as const });
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return structuredClone(DEFAULT_NETWORK_CONFIG);
+    return restricted();
   }
-  if (typeof parsed !== 'object' || parsed === null) return structuredClone(DEFAULT_NETWORK_CONFIG);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return restricted();
   const p = parsed as Record<string, unknown>;
   const turn: TurnServer[] = Array.isArray(p.turn)
     ? p.turn.flatMap((t): TurnServer[] => {
@@ -101,10 +115,11 @@ export function parseNetworkConfig(raw: string | null | undefined): NetworkConfi
       })
     : structuredClone(DEFAULT_NETWORK_CONFIG.signaling);
 
-  let mode: TransportMode = 'AUTOMATIC';
-  if (p.transportMode === 'BLUETOOTH_ONLY' || p.transportMode === 'OFFLINE_ONLY' || p.transportMode === 'INTERNET_ONLY' || p.transportMode === 'BATTERY_SAVER') {
-    mode = p.transportMode;
-  }
+  const policy = p.transportPolicy as { version?: unknown; mode?: unknown } | null | undefined;
+  const setting = policy === undefined ? p.transportMode : policy?.version === 1 ? policy.mode ?? null : null;
+  const known = setting === undefined || setting === 'AUTOMATIC' || setting === 'BLUETOOTH_ONLY' ||
+    setting === 'OFFLINE_ONLY' || setting === 'INTERNET_ONLY' || setting === 'BATTERY_SAVER';
+  const mode = known ? setting ?? 'AUTOMATIC' : 'BLUETOOTH_ONLY';
 
   return {
     stun: Array.isArray(p.stun) ? strList(p.stun).filter((u) => isIceUrl(u, ['stun', 'stuns'])) : [...DEFAULT_STUN_URLS],
@@ -112,7 +127,7 @@ export function parseNetworkConfig(raw: string | null | undefined): NetworkConfi
     signaling,
     storeForward: p.storeForward === undefined ? true : p.storeForward === true,
     forceRelay: p.forceRelay === true,
-    bluetooth: p.bluetooth !== false,
+    bluetooth: known && p.bluetooth !== false,
     transportMode: mode,
     // Present only when switched off (absent means on), so saved settings and the shared vectors stay as they were.
     ...(p.builtinTurn === false ? { builtinTurn: false } : {}),

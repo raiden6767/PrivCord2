@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { candidates, discover, MAX_SERVERS, MyServerError, type SavedServer, type ServerInfo } from '../lib/myServer';
-import { loadMyServers, saveMyServers, serverInfo, setServerInfo } from '../lib/network';
+import { fetchSavedServer, loadMyServers, saveMyServers, serverDiscoveryAllowed, serverInfo, setServerInfo } from '../lib/network';
 import { refreshMyServers } from '../lib/myServerLoop';
 import type { ChatEngineApi } from '../lib/engineApi';
 
@@ -20,6 +20,7 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
   const [needsToken, setNeedsToken] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const canDiscover = serverDiscoveryAllowed();
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
@@ -28,7 +29,7 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
     try {
       const origins = candidates(address);
       const prior = loadMyServers().find((s) => origins.includes(s.base));
-      const found = await discover(address, token.trim(), (url, init) => fetch(url, init),
+      const found = await discover(address, token.trim(), fetchSavedServer,
         Date.now(), prior?.key, prior?.capabilitiesRequired, prior?.base);
       const current = loadMyServers();
       const match = current.find((s) => s.base === found.saved.base);
@@ -101,7 +102,7 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
         );
       })}
       {servers.length > 0 && (
-        <button type="button" className="button secondary small" onClick={() => void check()} disabled={busy}>
+        <button type="button" className="button secondary small" onClick={() => void check()} disabled={busy || !canDiscover}>
           Check again
         </button>
       )}
@@ -122,7 +123,8 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
               {error}
             </p>
           )}
-          <button type="submit" className="button primary small" disabled={busy || !address.trim()}>
+          {!canDiscover && <p className="muted small">The current connection mode pauses server discovery.</p>}
+          <button type="submit" className="button primary small" disabled={busy || !canDiscover || !address.trim()}>
             {busy ? 'Looking…' : 'Add server'}
           </button>
         </form>

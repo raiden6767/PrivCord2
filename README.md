@@ -34,10 +34,12 @@ PrivCord connects devices directly over WebRTC when possible. Self-hosted relays
 
 ## Current development in PrivCord2
 
+The [master PRD](docs/MASTER_PRD_000-003.md) brings the three workstreams into one integration candidate with upstream native reliability fixes. See the [integration report](docs/MASTER_PRD_STATUS.md) for branch reconciliation, test evidence and the release gates that remain.
+
 | Work | Status |
 |---|---|
 | **Messaging interoperability** · PRD 001 | The shared engine defines a protocol adapter boundary, protocol-specific identities, and rules for sending based on each conversation's capabilities. Live BitChat and external Nostr messaging adapters are pending. [PRD](docs/INTEROPERABILITY_PRD.md) · [Implementation and audit](docs/INTEROPERABILITY.md) |
-| **Adaptive delivery** · PRD 002 | Draft pull requests cover offline transport, recovery of queued messages after an authenticated route change, bounded outbox admission, and Battery Saver. [Offline transport](https://github.com/raiden6767/PrivCord2/pull/12) · [Delivery recovery](https://github.com/raiden6767/PrivCord2/pull/13) · [Outbox capacity](https://github.com/raiden6767/PrivCord2/pull/14) · [Battery Saver](https://github.com/raiden6767/PrivCord2/pull/15) |
+| **Adaptive delivery** · PRD 002 | The integration candidate combines Offline Only, Battery Saver, recovery of queued messages after an authenticated route change, and bounded outbox admission. Saved offline policy also pauses server discovery. [Offline transport](https://github.com/raiden6767/PrivCord2/pull/12) · [Delivery recovery](https://github.com/raiden6767/PrivCord2/pull/13) · [Outbox capacity](https://github.com/raiden6767/PrivCord2/pull/14) · [Battery Saver](https://github.com/raiden6767/PrivCord2/pull/15) |
 | **Distributed networking** · PRD 003 | Draft changes cover signed server capabilities, pinned HTTPS bootstrap links for self-hosted servers, independent discovery checks, and controlled relay failover. Public bootstrap discovery, private network isolation and physical-device validation are still open. [PRD](docs/DISTRIBUTED_NETWORK_PRD.md) · [Implementation and test results](docs/DISTRIBUTED_NETWORK.md) |
 
 ## What you can do

@@ -71,8 +71,14 @@ data class NetworkConfig(
         if (!builtinTurn) json.put("builtinTurn", false)
         if (torMode) json.put("torMode", true)
 
-        if (transportMode != TransportMode.AUTOMATIC) {
-            json.put("transportMode", transportMode.name)
+        when (transportMode) {
+            TransportMode.OFFLINE_ONLY, TransportMode.BATTERY_SAVER -> {
+                val fallback = if (transportMode == TransportMode.OFFLINE_ONLY) TransportMode.BLUETOOTH_ONLY else TransportMode.INTERNET_ONLY
+                json.put("transportMode", fallback.name)
+                json.put("transportPolicy", JSONObject().put("version", 1).put("mode", transportMode.name))
+            }
+            TransportMode.AUTOMATIC -> Unit
+            else -> json.put("transportMode", transportMode.name)
         }
         return json.toString()
     }
@@ -119,7 +125,7 @@ data class NetworkConfig(
                 .filter { it.isNotEmpty() && it.length <= 512 }
 
         fun fromJson(raw: String?, fallback: NetworkConfig = NetworkConfig()): NetworkConfig {
-            if (raw.isNullOrBlank()) return fallback
+            if (raw == null) return fallback
             return try {
                 val json = JSONObject(raw)
                 val stun = if (json.optJSONArray("stun") != null) {
@@ -151,12 +157,11 @@ data class NetworkConfig(
                     }
                 } else fallback.signaling
 
-                val modeStr = json.optString("transportMode", "")
-                val mode = try {
-                    if (modeStr.isNotEmpty()) TransportMode.valueOf(modeStr) else fallback.transportMode
-                } catch (_: Exception) {
-                    fallback.transportMode
-                }
+                val policy = json.optJSONObject("transportPolicy")
+                val setting = if (json.has("transportPolicy")) {
+                    if (policy != null && policy.opt("version") == 1) policy.opt("mode") else null
+                } else if (json.has("transportMode")) json.opt("transportMode") else fallback.transportMode.name
+                val mode = TransportMode.entries.firstOrNull { it.name == setting }
 
                 NetworkConfig(
                     stun = stun,
@@ -164,13 +169,13 @@ data class NetworkConfig(
                     signaling = signaling,
                     storeForward = if (json.has("storeForward")) json.opt("storeForward") == true else true,
                     forceRelay = json.opt("forceRelay") == true,
-                    bluetooth = json.opt("bluetooth") != false,
-                    transportMode = mode,
+                    bluetooth = mode != null && json.opt("bluetooth") != false,
+                    transportMode = mode ?: TransportMode.BLUETOOTH_ONLY,
                     builtinTurn = json.opt("builtinTurn") != false,
                     torMode = json.opt("torMode") == true,
                 )
             } catch (_: Exception) {
-                fallback
+                fallback.copy(bluetooth = false, transportMode = TransportMode.BLUETOOTH_ONLY)
             }
         }
     }

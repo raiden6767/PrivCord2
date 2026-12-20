@@ -211,7 +211,11 @@ object EngineHost {
                         launch {
                             val policy = settings.settings.value.network
                             if (policy.torMode || !policy.transportMode.allowsInternet) return@launch
-                            val after = com.duochat.app.data.MyServer.refresh(server, before, com.duochat.app.data.MyServer::httpGet)
+                            val after = com.duochat.app.data.MyServer.refresh(server, before, { url, token ->
+                                val latestPolicy = settings.settings.value.network
+                                check(!latestPolicy.torMode && latestPolicy.transportMode.allowsInternet)
+                                com.duochat.app.data.MyServer.httpGet(url, token)
+                            })
                             send(server to after)
                         }
                     }

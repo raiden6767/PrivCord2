@@ -1,13 +1,39 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
+import { DEFAULT_NETWORK_CONFIG } from '@duochat/protocol';
 import { setIdentityChecker } from './myServer';
 import { refreshMyServers } from './myServerLoop';
-import { loadNetworkConfig, saveMyServers, serverInfo } from './network';
+import { loadNetworkConfig, saveMyServers, saveNetworkConfig, serverInfo } from './network';
 
 afterEach(() => {
   setIdentityChecker(null);
   saveMyServers([]);
+  saveNetworkConfig(DEFAULT_NETWORK_CONFIG);
   vi.unstubAllGlobals();
+});
+
+it('makes no HTTP requests for forced checks in offline and Bluetooth-only modes', async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  saveMyServers([{ name: 'Offline test', base: 'https://offline.example', token: '' }]);
+  for (const transportMode of ['OFFLINE_ONLY', 'BLUETOOTH_ONLY'] as const) {
+    saveNetworkConfig({ ...DEFAULT_NETWORK_CONFIG, transportMode });
+    await expect(refreshMyServers(true)).resolves.toBe(false);
+  }
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('stops discovery before any credential request when the policy changes mid-check', async () => {
+  const base = 'https://switch.example';
+  saveMyServers([{ name: 'Switch', base, token: 'fixture-token' }]);
+  const fetch = vi.fn(async () => {
+    saveNetworkConfig({ ...DEFAULT_NETWORK_CONFIG, transportMode: 'OFFLINE_ONLY' });
+    return Response.json({ name: 'privcord-server', requires_token: true, turn: {} });
+  });
+  vi.stubGlobal('fetch', fetch);
+  await expect(refreshMyServers(true)).resolves.toBe(false);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(serverInfo(base)).toBeNull();
 });
 
 it('enables a verified relay while the first saved origin is still waiting', async () => {
