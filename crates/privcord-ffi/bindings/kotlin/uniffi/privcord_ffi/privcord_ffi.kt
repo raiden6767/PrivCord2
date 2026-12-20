@@ -8236,10 +8236,10 @@ data class DeviceDto (
      * Whether both devices reported the same durably applied chat history, if checked.
      */
     var `syncConfirmed`: kotlin.Boolean?, 
-    var `mediaSyncEnabled`: kotlin.Boolean?,
-    var `mediaPendingFiles`: kotlin.Long?,
-    var `mediaPendingBytes`: kotlin.Long?,
-    var `mediaReportedAt`: kotlin.Long?,
+    var `mediaSyncEnabled`: kotlin.Boolean?, 
+    var `mediaPendingFiles`: kotlin.Long?, 
+    var `mediaPendingBytes`: kotlin.Long?, 
+    var `mediaReportedAt`: kotlin.Long?, 
     /**
      * Not heard from for 90 days: offer "Remove or reconnect".
      */
@@ -10743,8 +10743,14 @@ sealed class FfiException: kotlin.Exception() {
         override val message
             get() = ""
     }
-
+    
     class BackupIncomplete(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+    
+    class OutboxFull(
         ) : FfiException() {
         override val message
             get() = ""
@@ -10802,6 +10808,7 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             34 -> FfiException.BackupUnreadable()
             35 -> FfiException.BackupNotYours()
             36 -> FfiException.BackupIncomplete()
+            37 -> FfiException.OutboxFull()
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -10952,6 +10959,10 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
             )
+            is FfiException.OutboxFull -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
         }
     }
 
@@ -11099,6 +11110,10 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             }
             is FfiException.BackupIncomplete -> {
                 buf.putInt(36)
+                Unit
+            }
+            is FfiException.OutboxFull -> {
+                buf.putInt(37)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -11774,6 +11789,8 @@ public object FfiConverterOptionalUByte: FfiConverterRustBuffer<kotlin.UByte?> {
         }
     }
 }
+
+
 
 
 /**

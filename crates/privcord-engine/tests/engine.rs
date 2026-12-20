@@ -11,17 +11,18 @@ use privcord_crypto::{
     card::ContactCard, identity::Identity, rng::SeededEntropy, secure_channel::SecureChannel,
 };
 use privcord_domain::{
-    message::DeliveryState,
+    message::{ChatMessage, DeliveryState},
     privacy::ContactTrust,
     state::{ConnectionFailure, ConnectionPath, ConnectionState},
-    ConversationId, UserId,
+    ConversationId, MessageId, UserId,
 };
 use privcord_engine::{
-    core::RETRY_AFTER_MS, Core, EngineEvent, ErrorCode, EventStream, LinkSecurity, Ports,
+    core::{MAX_OUTBOX_ENTRIES, RETRY_AFTER_MS},
+    Core, EngineEvent, ErrorCode, EventStream, LinkSecurity, Ports,
 };
 use privcord_ports::{
     testing::{FakeClock, MemorySecureStore, MemoryStorage, RecordingNotifier, RecordingTransport},
-    Clock, Notification, Storage,
+    Clock, Notification, OutboxEntry, Storage, StorageOp, StoredMessage,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -321,6 +322,92 @@ fn messages_written_offline_are_kept_and_sent_when_the_link_comes_up() {
     assert_eq!(texts(&b, &au), vec!["while you were away"]);
     assert_eq!(status(&a, &id), DeliveryState::Delivered);
     assert_eq!(a.core.snapshot().queued, 0);
+}
+
+#[test]
+fn outbox_capacity_keeps_pending_work_intact_and_admits_a_group_atomically() {
+    let (mut a, _, au, bu) = pair();
+    let carol = fresh("carol", &a.clock);
+    let card = carol.core.own_card(Some("Carol")).unwrap();
+    let cu = a.core.add_contact(&card, ContactTrust::Verified).unwrap();
+    let group = a
+        .core
+        .create_group("Trip", &[bu.clone(), cu.clone()])
+        .unwrap();
+    let now = a.clock.now_ms();
+    let mut ops = Vec::with_capacity((MAX_OUTBOX_ENTRIES - 1) * 2);
+    for n in 0..MAX_OUTBOX_ENTRIES - 1 {
+        let id = MessageId::new(format!("existing-{n}")).unwrap();
+        ops.push(StorageOp::InsertMessage(StoredMessage {
+            conversation: ConversationId::Direct(bu.clone()),
+            message: ChatMessage::outgoing(au.clone(), "pending", now, id.clone(), None).unwrap(),
+        }));
+        ops.push(StorageOp::PutOutbox(OutboxEntry {
+            message_id: id,
+            recipient: bu.clone(),
+            attempts: 0,
+            next_try_ms: now,
+        }));
+    }
+    a.storage.apply(&ops).unwrap();
+    let (storage, secure, clock) = (a.storage.clone(), a.secure.clone(), a.clock.clone());
+    drop(a);
+    let mut a = boot("alice-restarted", storage, secure, clock);
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES - 1);
+    let before = a.storage.messages().unwrap().len();
+    assert_eq!(
+        a.core.send_group_message(&group, "needs two slots", None),
+        Err(ErrorCode::OutboxFull)
+    );
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES - 1);
+    assert_eq!(a.storage.messages().unwrap().len(), before);
+
+    let last_slot = a.core.send_message(&cu, "last slot", None).unwrap();
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES);
+    assert_eq!(a.core.retry_message(&last_slot), Ok(()));
+    assert_eq!(
+        a.core
+            .send_file(&bu, "note.txt", "text/plain", b"test".to_vec(), None),
+        Err(ErrorCode::OutboxFull)
+    );
+    assert_eq!(
+        a.core.send_message(&bu, "queue is full", None),
+        Err(ErrorCode::OutboxFull)
+    );
+    assert_eq!(a.storage.messages().unwrap().len(), before + 1);
+
+    a.core.send_message(&au, "local note", None).unwrap();
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES);
+    let scheduled = a
+        .core
+        .schedule_message(bu.as_str(), false, "send later", now)
+        .unwrap();
+    a.core.tick();
+    assert_eq!(a.core.scheduled()[0].id, scheduled);
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES);
+    a.core.delete_message(&last_slot, false).unwrap();
+    a.core.tick();
+    assert!(a.core.scheduled().is_empty());
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES);
+
+    for n in 0..2 {
+        a.core
+            .delete_message(&MessageId::new(format!("existing-{n}")).unwrap(), false)
+            .unwrap();
+    }
+    let sent = a
+        .core
+        .send_group_message(&group, "two slots available", None)
+        .unwrap();
+    let outbox = a.storage.outbox().unwrap();
+    assert_eq!(outbox.len(), MAX_OUTBOX_ENTRIES);
+    assert_eq!(
+        outbox
+            .iter()
+            .filter(|entry| entry.message_id == sent)
+            .count(),
+        2
+    );
 }
 
 #[test]

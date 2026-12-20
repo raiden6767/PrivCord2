@@ -75,6 +75,10 @@ pub enum ErrorCode {
     ShuttingDown,
     #[error("The engine is busy; try again.")]
     Busy,
+    #[error(
+        "The outgoing queue is full. Let pending messages deliver, or cancel some before sending."
+    )]
+    OutboxFull,
 }
 
 impl From<privcord_ports::StorageError> for ErrorCode {
