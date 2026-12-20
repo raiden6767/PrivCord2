@@ -4,7 +4,8 @@ use crate::identity::{verify_proof_for, Identity};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, net::IpAddr};
 
-const VERSION: u8 = 1;
+pub(crate) const PUBLIC_VERSION: u8 = 1;
+pub(crate) const PRIVATE_VERSION: u8 = 2;
 
 const PROBES_PER_MINUTE: u8 = 30;
 const PROBE_ADDRESSES: usize = 1024;
@@ -45,15 +46,25 @@ pub struct Capabilities {
 }
 
 impl Capabilities {
-    fn proof_context(self) -> String {
-        format!(
-            "node-capabilities-v1:{}:{}:{}:{}:{}",
+    fn proof_context(self, network: Option<&str>) -> String {
+        let version = if network.is_some() {
+            PRIVATE_VERSION
+        } else {
+            PUBLIC_VERSION
+        };
+        let mut context = format!(
+            "node-capabilities-v{version}:{}:{}:{}:{}:{}",
             u8::from(self.relay),
             u8::from(self.mailbox),
             u8::from(self.nostr),
             u8::from(self.turn),
             u8::from(self.requires_token),
-        )
+        );
+        if let Some(network) = network {
+            context.push(':');
+            context.push_str(network);
+        }
+        context
     }
 }
 
@@ -64,6 +75,8 @@ pub struct SignedCapabilities {
     pub key: String,
     pub nonce: String,
     pub capabilities: Capabilities,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_network_id: Option<String>,
     pub sig: String,
 }
 
@@ -71,30 +84,66 @@ pub(crate) fn valid_nonce(value: &str) -> bool {
     (16..=64).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+pub(crate) fn valid_private_network_id(id: &str) -> bool {
+    (1..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !id.starts_with('-')
+        && !id.ends_with('-')
+}
+
 impl SignedCapabilities {
-    pub(crate) fn new(identity: &Identity, nonce: &str, capabilities: Capabilities) -> Self {
+    pub(crate) fn new(
+        identity: &Identity,
+        nonce: &str,
+        capabilities: Capabilities,
+        network: Option<&str>,
+    ) -> Self {
         Self {
-            version: VERSION,
+            version: if network.is_some() {
+                PRIVATE_VERSION
+            } else {
+                PUBLIC_VERSION
+            },
             key: identity.public_hex(),
             nonce: nonce.to_owned(),
             capabilities,
-            sig: identity.prove_for(&capabilities.proof_context(), nonce),
+            private_network_id: network.map(str::to_owned),
+            sig: identity.prove_for(&capabilities.proof_context(network), nonce),
         }
     }
 
     /// Requires a key pinned through a separate trust decision and a fresh caller-generated nonce.
     pub fn verify(&self, pinned_key: &str, nonce: &str) -> bool {
-        self.version == VERSION
+        self.verify_for_network(pinned_key, nonce, None)
+    }
+
+    /// Verify the pinned identity, challenge, and independently provisioned network scope.
+    pub fn verify_for_network(
+        &self,
+        pinned_key: &str,
+        nonce: &str,
+        expected: Option<&str>,
+    ) -> bool {
+        let caps = self.capabilities;
+        let scope_valid = match (self.version, self.private_network_id.as_deref(), expected) {
+            (PUBLIC_VERSION, None, None) => !caps.mailbox || caps.relay,
+            (PRIVATE_VERSION, Some(claimed), Some(expected)) => {
+                claimed == expected
+                    && valid_private_network_id(claimed)
+                    && caps.relay
+                    && caps.requires_token
+                    && !caps.nostr
+                    && !caps.turn
+            }
+            _ => false,
+        };
+        scope_valid
             && self.key.eq_ignore_ascii_case(pinned_key)
             && valid_nonce(nonce)
             && self.nonce == nonce
-            && (!self.capabilities.mailbox || self.capabilities.relay)
-            && verify_proof_for(
-                &self.key,
-                &self.capabilities.proof_context(),
-                nonce,
-                &self.sig,
-            )
+            && verify_proof_for(&self.key, &caps.proof_context(expected), nonce, &self.sig)
     }
 }
 
@@ -123,6 +172,15 @@ pub fn bootstrap_link(base: &str, pinned_key: &str) -> Result<String, String> {
 
 /// Query a configured node and return its advertised roles after verifying the pinned identity.
 pub async fn inspect(base: &str, pinned_key: &str) -> Result<SignedCapabilities, String> {
+    inspect_for_network(base, pinned_key, None).await
+}
+
+/// Inspect a node against a separately supplied scope. The probe sends no membership token.
+pub async fn inspect_for_network(
+    base: &str,
+    pinned_key: &str,
+    expected: Option<&str>,
+) -> Result<SignedCapabilities, String> {
     let pinned_key = pinned_key.to_ascii_lowercase();
     if crate::nostr::event::unhex::<32>(&pinned_key).is_none() {
         return Err("the pinned server key must be 64 hexadecimal characters".into());
@@ -144,6 +202,27 @@ pub async fn inspect(base: &str, pinned_key: &str) -> Result<SignedCapabilities,
             "give a server HTTP or HTTPS base URL without credentials, query or fragment".into(),
         );
     }
+    if let Some(id) = expected {
+        if !valid_private_network_id(id) {
+            return Err("the expected private network ID must be a lowercase identifier".into());
+        }
+        if !base.starts_with("https://") {
+            let address = origin.parse::<hyper::http::uri::Authority>().ok();
+            let loopback = address
+                .as_ref()
+                .and_then(|authority| {
+                    authority
+                        .host()
+                        .trim_matches(['[', ']'])
+                        .parse::<IpAddr>()
+                        .ok()
+                })
+                .is_some_and(|ip| ip.is_loopback());
+            if !loopback {
+                return Err("private node inspection requires HTTPS except on loopback".into());
+            }
+        }
+    }
     let mut raw = [0u8; 16];
     getrandom::fill(&mut raw).map_err(|_| "could not generate a fresh challenge")?;
     let nonce = crate::nostr::event::hex(&raw);
@@ -151,8 +230,8 @@ pub async fn inspect(base: &str, pinned_key: &str) -> Result<SignedCapabilities,
     let body = crate::peers::get_capabilities(&url).await?;
     let reply: SignedCapabilities = serde_json::from_slice(&body)
         .map_err(|_| "invalid or unsupported node capability reply")?;
-    if !reply.verify(&pinned_key, &nonce) {
-        return Err("node capability proof did not match the pinned identity and challenge".into());
+    if !reply.verify_for_network(&pinned_key, &nonce, expected) {
+        return Err("node capability proof did not match the pinned identity, challenge and expected network scope".into());
     }
     Ok(reply)
 }

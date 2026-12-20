@@ -366,6 +366,7 @@ async fn pinned_node_capabilities_verify_across_two_independent_servers() {
     assert!(!body.to_string().contains("fixture-token"));
     let signed: SignedCapabilities = serde_json::from_value(body).unwrap();
     assert!(signed.verify(&key_b, nonce));
+    assert!(!signed.verify_for_network(&key_b, nonce, Some("orchard")));
     let app_verify = |reply: &SignedCapabilities| {
         privcord_crypto::server_identity::verify_capabilities(
             &key_b,

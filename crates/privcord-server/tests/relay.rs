@@ -143,6 +143,7 @@ async fn private_relays_require_membership_and_keep_mailboxes_separate() {
     let about: Value = serde_json::from_str(&about).unwrap();
     assert_eq!(status, 200);
     assert_eq!(about["private_network_id"], "orchard");
+    assert_eq!(about["capability_proof_version"], 2);
     assert_eq!(about["requires_token"], true);
     assert!(!about.to_string().contains(ORCHARD_TOKEN));
     assert_eq!(http_get(orchard_server.addr, "/trust", "").await.0, 404);
@@ -218,6 +219,69 @@ async fn private_relays_require_membership_and_keep_mailboxes_separate() {
     orchard_server.stop().await;
     harbor_server.stop().await;
     public_server.stop().await;
+}
+
+#[tokio::test]
+async fn private_node_capabilities_prove_the_expected_network() {
+    use privcord_server::node::{inspect, inspect_for_network};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (server, _) = spawn(private_config(dir.path(), "orchard", ORCHARD_TOKEN)).await;
+    let base = format!("http://{}", server.addr);
+    let (_, identity) = http_get(server.addr, "/identity", "").await;
+    let identity: Value = serde_json::from_str(&identity).unwrap();
+    let key = identity["key"].as_str().unwrap();
+
+    let proof = inspect_for_network(&base, key, Some("orchard"))
+        .await
+        .unwrap();
+    assert_eq!(proof.version, 2);
+    assert_eq!(proof.private_network_id.as_deref(), Some("orchard"));
+    let wire = serde_json::to_string(&proof).unwrap();
+    assert!(!wire.contains(ORCHARD_TOKEN));
+    assert!(!privcord_crypto::server_identity::verify_capabilities(
+        key,
+        &proof.nonce,
+        &wire
+    ));
+    assert!(inspect(&base, key).await.is_err());
+    assert!(inspect_for_network(&base, key, Some("harbor"))
+        .await
+        .is_err());
+
+    let mut wrong_scope = proof.clone();
+    wrong_scope.private_network_id = Some("harbor".into());
+    assert!(!wrong_scope.verify_for_network(key, &proof.nonce, Some("harbor")));
+    let mut dropped_scope = proof.clone();
+    dropped_scope.private_network_id = None;
+    dropped_scope.version = 1;
+    assert!(!dropped_scope.verify(key, &proof.nonce));
+
+    let key = key.to_owned();
+    let cli = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_privcord-server"))
+            .args([
+                "inspect-node",
+                &base,
+                "--key",
+                &key,
+                "--private-network",
+                "orchard",
+            ])
+            .output()
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        cli.status.success(),
+        "{}",
+        String::from_utf8_lossy(&cli.stderr)
+    );
+    let printed: privcord_server::node::SignedCapabilities =
+        serde_json::from_slice(&cli.stdout).unwrap();
+    assert_eq!(printed.private_network_id.as_deref(), Some("orchard"));
+    server.stop().await;
 }
 
 #[tokio::test]

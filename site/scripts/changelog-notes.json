@@ -1,4 +1,36 @@
 {
+  "4c82f71": [
+    {
+      "title": "Queued messages recover after a route drops",
+      "areas": ["android", "windows", "linux"],
+      "changed": "PrivCord keeps unacknowledged texts available for delivery on the next authenticated route.",
+      "why": "A connection change should not leave sent messages waiting indefinitely."
+    }
+  ],
+  "1592a37": [
+    {
+      "title": "Distributed nodes sign their capabilities",
+      "areas": ["server"],
+      "changed": "PrivCord servers sign their advertised relay, mailbox and TURN roles in response to a fresh challenge.",
+      "why": "Operators can verify those claims against a previously pinned server key."
+    }
+  ],
+  "7318341": [
+    {
+      "title": "Adaptive transport and distributed discovery arrive in PrivCord2",
+      "areas": ["android", "windows", "linux", "server"],
+      "changed": "The integrated code adds restrictive transport modes, pinned server discovery, and private relay admission. It also includes a BitChat public-packet codec.",
+      "why": "The apps can apply connectivity preferences and check configured infrastructure. Private relay and BitChat support are still being integrated into the apps."
+    }
+  ],
+  "private-node-capability-proof": [
+    {
+      "title": "Private relay proofs include the network ID",
+      "areas": ["server"],
+      "changed": "Operators can inspect a node using its pinned key and the private network ID they expect.",
+      "why": "Verification can confirm a relay belongs to the intended network before members receive credentials."
+    }
+  ],
   "sync-gap-timer-guard": [
     {
       "title": "Sync gap recovery keeps its saved timers",

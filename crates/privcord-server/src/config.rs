@@ -294,13 +294,7 @@ impl Config {
     pub fn problems(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Some(id) = &self.server.private_network_id {
-            if !(1..=64).contains(&id.len())
-                || !id
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-                || id.starts_with('-')
-                || id.ends_with('-')
-            {
+            if !crate::node::valid_private_network_id(id) {
                 out.push("server.private_network_id must be a lowercase identifier of at most 64 characters".into());
             }
             if self.server.access_tokens.is_empty()

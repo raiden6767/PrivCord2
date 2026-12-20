@@ -47,6 +47,9 @@ enum Cmd {
         /// The pinned server identity key as 64 hexadecimal characters.
         #[arg(long)]
         key: String,
+        /// Require the signed proof to match this separately provisioned private network ID.
+        #[arg(long, conflicts_with = "bootstrap_link")]
+        private_network: Option<String>,
         /// Print a pinned HTTPS bootstrap link after a successful capability check.
         #[arg(long)]
         bootstrap_link: bool,
@@ -237,6 +240,7 @@ fn main() -> std::process::ExitCode {
         Cmd::InspectNode {
             base,
             key,
+            private_network,
             bootstrap_link,
         } => rt.block_on(async {
             let link = if bootstrap_link {
@@ -244,7 +248,9 @@ fn main() -> std::process::ExitCode {
             } else {
                 None
             };
-            let reply = privcord_server::node::inspect(&base, &key).await?;
+            let reply =
+                privcord_server::node::inspect_for_network(&base, &key, private_network.as_deref())
+                    .await?;
             let output = match link {
                 Some(link) => link,
                 None => serde_json::to_string_pretty(&reply).map_err(|e| e.to_string())?,

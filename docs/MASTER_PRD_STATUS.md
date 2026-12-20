@@ -9,7 +9,7 @@ The [master PRD](MASTER_PRD_000-003.md) defines this milestone. PrivCord2 is the
 | PrivCord2 default branch | `eeeeed7df6c7eaf34f74a8e03d562e7c95fc198c` | Import plus the protocol adapter foundation |
 | Original PrivCord import source | `213cfa1` | Source tree copied into PrivCord2 |
 | Original PrivCord default branch | `41e4fc3f8badb1f4f899bc5af44d6c02e36a63ad` | Native reliability series and later publication and maintainer metadata changes |
-| Integration candidate | `integration/master-prd` | Native fixes plus the compatible adaptive and distributed branch tips |
+| Integrated PrivCord2 baseline | `7318341` | Native fixes, adaptive and distributed changes, BitChat public codec, private relay admission, and dependency compatibility fixes |
 
 The candidate imports 33 upstream source commits through `13a0a67` with source commit references. They cover sync durability, device/media readiness, resumable transfers, storage failure handling, backup behavior, and platform queue and reconnect fixes. The upstream release workflow and subsequent publication and maintainer metadata updates remain outside the native reliability port.
 
@@ -37,7 +37,7 @@ Prior checks are evidence for their own branch heads. The combined tree requires
 | 002 §6.3 | Existing sealed mailbox delivery, resumable native file transfers, and imported storage and reconnect fixes | End-to-end route-switch/media workloads and documented mailbox acceptance versus recipient delivery |
 | 002 §6.4 | Battery Saver implementation in native hosts | Battery and radio measurements on supported phones. Wi-Fi Direct/Aware, arbitrary mesh and optional SMS are later research. |
 | 003 §§7.1–7.2 | Existing node roles, signed capability proofs, sticky proof requirement, pinned bootstrap links, parallel discovery and loopback relay shutdown test. [Distributed guide](DISTRIBUTED_NETWORK.md) | Provider-diverse failover, peer exchange, operator revocation and role expiry drills |
-| 003 §§7.3–7.5 | Token-controlled native relay, bounded sealed storage, self-hosting guide, and graceful Unix shutdown | Private network identity, membership and default exclusion, controlled mailbox redundancy, partition and resource tests |
+| 003 §§7.3–7.5 | Token-controlled native relay, scope-bound storage, signed private network ID, operator verification, and graceful Unix shutdown | An app-level private profile with credential storage and public-route exclusion, controlled mailbox redundancy, partition and resource tests |
 | §§8–10 | Existing vectors, source-based compatibility audit and controlled local tests in the respective guides | Independent security review, packet capture on isolated fixtures, 1,000-message delivery measurements, scale and long-duration tests |
 
 Direct links, saved-server discovery and the relay are distinct boundaries. A trusted server supplies eligible infrastructure, and the native engine still authenticates its peers and owns the delivery queue. Public default infrastructure can coexist with pinned servers until a private network policy explicitly separates it. Relay operators may observe IP addresses, timing and volume. The adapter foundation retains separate protocol namespaces and leaves live external registration disabled.

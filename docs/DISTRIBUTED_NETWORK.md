@@ -2,7 +2,7 @@
 
 ## Phase 0 audit
 
-The baseline is PrivCord2 main at `eeeeed7`, with the original PrivCord source at `213cfa1`. PRD 001 added a protocol adapter boundary. The native engine still carries production messaging. Live BitChat and external Nostr messaging adapters remain pending. PRD 002 work is under review in the offline transport, delivery recovery, outbox capacity and Battery Saver PRs. These PRs are separate from the baseline.
+The baseline is PrivCord2 main at `eeeeed7`, with the original PrivCord source at `213cfa1`. PRD 001 added a protocol adapter boundary. The native engine still carries production messaging. Live BitChat and external Nostr messaging adapters remain pending. The offline transport, delivery recovery, outbox capacity and Battery Saver work landed on `main` in the [Master PRD integration](https://github.com/raiden6767/PrivCord2/commit/7318341d230cc8298850c6dcc48f4949ada5a221).
 
 | Dependency | Classification | What works today |
 | --- | --- | --- |
@@ -79,6 +79,14 @@ Set `server.private_network_id` to a stable, lowercase network identifier and pr
 The private relay accepts the native WebSocket at a configured origin. Members present one `X-PrivCord-Network` header and one `Authorization: Bearer` header. The ID identifies the scope. The token authorizes the member. The plaintext listener must bind to loopback. Use the server's HTTPS listener or a trusted TLS-terminating proxy for remote members. Remove a member's token from the config and restart the relay to revoke it. The service requires static membership, disables incompatible roles by rejecting their configuration, and leaves only its lookup and proof endpoints available for unauthenticated discovery. Node identification and membership admission are separate checks.
 
 This server configuration is the operator-side admission boundary. Standard app discovery rejects a relay marked with a private network ID before sending a token and removes a previously learned route if the relay changes to private. The app Private Network profile, pinned provisioning for private relay membership, and cross-network client routing checks remain under development.
+
+A private relay signs its network ID and native roles in a version 2 capability proof. The proof uses the context `node-capabilities-v2:R:M:N:T:A:NETWORK_ID` with the same flag order as version 1. Public nodes continue to issue version 1 proofs. To verify a private relay, obtain the expected network ID and server pin through a trusted channel, then run:
+
+```sh
+privcord-server inspect-node https://relay.example.org --key "$PINNED_SERVER_KEY" --private-network orchard
+```
+
+The check sends no membership token. It rejects a mismatched scope, a public proof, or a private proof advertising incompatible roles. Use HTTPS for remote checks. Plain HTTP is accepted for literal loopback addresses in local tests.
 
 ## Self-hosted relay shutdown and restart
 

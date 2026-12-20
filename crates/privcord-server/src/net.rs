@@ -479,7 +479,11 @@ async fn about(State(app): State<Arc<App>>) -> Json<Value> {
         "name": "privcord-server",
         "version": env!("CARGO_PKG_VERSION"),
         "roles": roles,
-        "capability_proof_version": 1,
+        "capability_proof_version": if c.server.private_network_id.is_some() {
+            crate::node::PRIVATE_VERSION
+        } else {
+            crate::node::PUBLIC_VERSION
+        },
         "admin": c.server.admin_contact,
         "requires_token": app.requires_token(),
         "relay": app.relay.as_ref().map(|r| json!({
@@ -721,7 +725,12 @@ async fn identity_capabilities(
     };
     (
         [("cache-control", "no-store")],
-        Json(SignedCapabilities::new(&app.identity, nonce, caps)),
+        Json(SignedCapabilities::new(
+            &app.identity,
+            nonce,
+            caps,
+            app.cfg.server.private_network_id.as_deref(),
+        )),
     )
         .into_response()
 }
