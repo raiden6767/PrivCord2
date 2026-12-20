@@ -501,9 +501,18 @@ fn admin_invite(path: &std::path::Path, name: &str, role: &str) -> Result<(), St
 
 async fn serve(path: &std::path::Path) -> Result<(), String> {
     let cfg = load(path)?;
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| format!("could not listen for SIGTERM: {e}"))?;
     privcord_server::supervise(
         cfg,
         async {
+            #[cfg(unix)]
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                _ = terminate.recv() => {},
+            }
+            #[cfg(not(unix))]
             let _ = tokio::signal::ctrl_c().await;
         },
         |running| {

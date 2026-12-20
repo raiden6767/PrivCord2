@@ -61,9 +61,10 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
   async function check() {
     setBusy(true);
     try {
-      await refreshMyServers(true);
-      engine?.reloadNetwork();
-      setServers(loadMyServers());
+      await refreshMyServers(true, () => {
+        engine?.reloadNetwork();
+        setServers(loadMyServers());
+      });
     } finally {
       setBusy(false);
     }
