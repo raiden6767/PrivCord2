@@ -297,6 +297,9 @@ export async function discover(
       // What the server offers is public, so it is read without the token; who is answering is checked before the token goes anywhere.
       const about = parseAbout(await getJson(fetchImpl, `${base}/.well-known/privcord-server`, ''));
       if (!about) throw new MyServerError('That address answers, but it is not a PrivCord server.', 'not-privcord');
+      if ('private_network_id' in about) {
+        throw new MyServerError('This relay requires a Private Network profile.', 'identity-changed');
+      }
       const identity = await checkIdentity(fetchImpl, base, expectedKey);
       const roles = await checkCapabilities(fetchImpl, base, identity, about.capability_proof_version, capabilitiesRequired || bootstrap !== null);
       const requiresToken = roles?.requires_token ?? (about.requires_token === true);

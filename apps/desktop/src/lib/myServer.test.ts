@@ -59,6 +59,21 @@ describe('my server', () => {
     expect(info.stun).toEqual(['stun:203.0.113.7:13578']);
   });
 
+  it('does not send credentials or keep a legacy route for a scoped private relay', async () => {
+    const base = 'https://private.example.org';
+    const requests: (string | undefined)[] = [];
+    const answer = server({ about: { ...ABOUT, private_network_id: 'orchard' } });
+    const fetch: FetchLike = (url, init) => {
+      requests.push(init?.headers?.Authorization);
+      return answer(url, init);
+    };
+    const saved = { base, name: 'Former relay', token: 'fixture-only' };
+    const info = await refresh(saved, null, fetch);
+    expect(info.error).toContain('Private Network');
+    expect(requests).toEqual([undefined]);
+    expect(overlay(DEFAULT_NETWORK_CONFIG, [{ saved, info }]).signaling).toEqual(DEFAULT_NETWORK_CONFIG.signaling);
+  });
+
   it('says so when the token is missing or wrong', async () => {
     await expect(discover('r.example.com', '', server({ token: 'tok' }))).rejects.toMatchObject({ kind: 'needs-token' });
     await expect(discover('r.example.com', 'bad', server({ token: 'tok' }))).rejects.toMatchObject({ kind: 'unauthorized' });
