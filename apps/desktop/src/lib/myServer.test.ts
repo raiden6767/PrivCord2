@@ -221,3 +221,73 @@ describe('server identity', () => {
     expect(out[1]?.key).toBeUndefined();
   });
 });
+
+describe('signed node capabilities', () => {
+  function node(roles: { relay: boolean; turn: boolean }, valid = true) {
+    const legacy = identified({ key: KEY_A, token: 'tok' });
+    const paths: { path: string; auth?: string }[] = [];
+    const fetch: FetchLike = async (url, init) => {
+      const request = new URL(url);
+      paths.push({ path: request.pathname, auth: init?.headers?.Authorization });
+      if (request.pathname === '/.well-known/privcord-server') {
+        return { ok: true, status: 200, json: async () => ({ ...ABOUT, capability_proof_version: 1 }) };
+      }
+      if (request.pathname === '/identity/capabilities') {
+        const nonce = request.searchParams.get('nonce');
+        return { ok: true, status: 200, json: async () => ({
+          key: KEY_A, nonce, sig: valid ? `signed:${nonce}` : 'invalid',
+          capabilities: { ...roles, requires_token: true },
+        }) };
+      }
+      return legacy.fetch(url, init);
+    };
+    return { fetch, paths };
+  }
+
+  const capabilityChecker = {
+    ...checker,
+    verifyCapabilities: async (key: string, nonce: string, proof: string) => {
+      const reply = JSON.parse(proof);
+      return reply.key === key && reply.nonce === nonce && reply.sig === `signed:${nonce}`;
+    },
+  };
+
+  it('uses signed roles, keeping the other configured relays when no native relay is advertised', async () => {
+    setIdentityChecker(capabilityChecker);
+    try {
+      const n = node({ relay: false, turn: false });
+      const { saved, info } = await discover('https://r.example.com', 'tok', n.fetch);
+      expect(saved.capabilitiesRequired).toBe(true);
+      expect(parseSavedServers([saved])).toEqual([saved]);
+      expect(info.capabilitiesVerified).toBe(true);
+      expect(info.relay).toBe(false);
+      expect(info.turn).toBeNull();
+      expect(n.paths.filter((p) => p.auth)).toHaveLength(0);
+      expect(overlay(DEFAULT_NETWORK_CONFIG, [{ saved, info }]).signaling).toEqual(DEFAULT_NETWORK_CONFIG.signaling);
+    } finally {
+      setIdentityChecker(null);
+    }
+  });
+
+  it('withholds credentials for invalid proofs and refuses fallback after saving a verified node', async () => {
+    setIdentityChecker(capabilityChecker);
+    try {
+      const n = node({ relay: true, turn: true });
+      const { saved } = await discover('https://r.example.com', 'tok', n.fetch);
+      expect(n.paths.findIndex(({ auth }) => !!auth)).toBeGreaterThan(n.paths.findIndex(({ path }) =>
+        path === '/identity/capabilities'));
+      const bad = node({ relay: true, turn: true }, false);
+      await expect(discover(saved.base, saved.token, bad.fetch, Date.now(), saved.key)).rejects.toMatchObject({
+        kind: 'identity-changed',
+      });
+      expect(bad.paths.filter((p) => p.auth)).toHaveLength(0);
+      const older = identified({ key: KEY_A, token: 'tok' });
+      const after = await refresh(saved, null, older.fetch);
+      expect(after.identity?.state).toBe('changed');
+      expect(older.log.every(({ auth }) => !auth)).toBe(true);
+      expect(overlay(DEFAULT_NETWORK_CONFIG, [{ saved, info: after }])).toEqual(DEFAULT_NETWORK_CONFIG);
+    } finally {
+      setIdentityChecker(null);
+    }
+  });
+});

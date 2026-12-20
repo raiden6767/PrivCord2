@@ -811,6 +811,13 @@ impl DesktopHost {
                 &text(args, "nonce")?,
                 &text(args, "sig")?
             ))),
+            "server_verify_capabilities" => Ok(json!(
+                privcord_crypto::server_identity::verify_capabilities(
+                    &text(args, "key")?,
+                    &text(args, "nonce")?,
+                    &text(args, "proof")?
+                )
+            )),
             "server_fingerprint" => Ok(json!(privcord_crypto::server_identity::fingerprint(
                 &text(args, "key")?
             ))),

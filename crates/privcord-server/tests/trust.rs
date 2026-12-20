@@ -366,11 +366,20 @@ async fn pinned_node_capabilities_verify_across_two_independent_servers() {
     assert!(!body.to_string().contains("fixture-token"));
     let signed: SignedCapabilities = serde_json::from_value(body).unwrap();
     assert!(signed.verify(&key_b, nonce));
+    let app_verify = |reply: &SignedCapabilities| {
+        privcord_crypto::server_identity::verify_capabilities(
+            &key_b,
+            nonce,
+            &serde_json::to_string(reply).unwrap(),
+        )
+    };
+    assert!(app_verify(&signed));
     assert!(!signed.verify(&key_b, "fedcba9876543210"));
 
     let mut modified = signed.clone();
     modified.capabilities.turn = !modified.capabilities.turn;
     assert!(!modified.verify(&key_b, nonce));
+    assert!(!app_verify(&modified));
     modified = signed.clone();
     modified.version += 1;
     assert!(!modified.verify(&key_b, nonce));

@@ -462,6 +462,7 @@ async fn about(State(app): State<Arc<App>>) -> Json<Value> {
         "name": "privcord-server",
         "version": env!("CARGO_PKG_VERSION"),
         "roles": roles,
+        "capability_proof_version": 1,
         "admin": c.server.admin_contact,
         "requires_token": app.requires_token(),
         "relay": app.relay.as_ref().map(|r| json!({

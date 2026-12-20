@@ -26,7 +26,7 @@ Use `GET /identity/capabilities?nonce=<hex>` at a configured server. Generate a 
 
 For interoperability, the context passed to the existing scoped server proof is `node-capabilities-v1:R:M:N:T:A`. Each letter is replaced with `0` or `1` for the corresponding field in order: relay, mailbox, nostr, turn and requires_token. The proof uses the existing `privcord-prove-for-v1` signing format with the server public key, context and nonce. Unknown versions, mismatched challenges, unknown fields and mismatched pinned keys fail verification. A mailbox claim requires a native relay.
 
-This endpoint is available on the native server. It does not register the server with a directory or select it in client apps. Client bootstrap discovery, node selection, independent operator failover drills and network isolation still need implementation or verification. To roll back this slice, return to a previous server binary. Key storage, data files and existing endpoints use the same formats.
+The native server exposes this endpoint for operator inspection and configured clients. Client bootstrap discovery, node selection, independent operator failover drills and network isolation still need implementation or verification. Key storage, data files and existing endpoints use the same formats.
 
 Operators can check a configured node from the CLI with its separately obtained public key.
 
@@ -37,3 +37,13 @@ privcord-server inspect-node https://relay.example.org --key "$PINNED_SERVER_KEY
 The command reads a response of up to 4 KiB from the supplied endpoint and declines redirects. It exits unsuccessfully for an unreachable node, an invalid response or a mismatch. A successful result is an authenticated inventory, with service health and actual delivery verified separately.
 
 Capability probes use the existing blocked-address policy and a separate bounded request budget. The server tracks at most 1,024 address groups each minute and admits up to 30 probes per group during that window. Over-budget requests receive HTTP 429.
+
+## Verified discovery in the apps
+
+The saved-server flow reads the capability version advertised by the node, proves the server key using the existing pin, then verifies a fresh capability response before sending a token or accepting its native relay and TURN roles. A verified TURN role uses the existing same-origin `/turn` endpoint. Servers that predate capability proofs retain the existing identity-only discovery path. The apps save a requirement for signed capabilities once a proof is verified, so a later refresh or restart cannot fall back to unsigned roles for that server. A first connection still relies on the existing first-use identity and HTTPS policy.
+
+If proof validation fails, the server is removed from effective routing while other configured sources remain eligible. Protocol compatibility with an older server is independent of the operator's trust in that server. Automatic public bootstrap discovery and independent-provider outage drills remain pending.
+
+Keep capability support enabled when rolling back a deployment used by clients that already require signed proofs. An older server binary can still read the same data files, but those clients will remove that server from effective routing until it can prove its capabilities again.
+
+The desktop native signaling integration test exercises a controlled relay shutdown. It runs two real PrivCord server instances on loopback with separate storage, confirms delivery through both, shuts down one, and verifies that a new sealed message reaches a recipient using the remaining relay. Both app hosts have both routes configured before the shutdown. The test models a single infrastructure failure on one machine.

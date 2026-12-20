@@ -8,10 +8,16 @@ export async function refreshMyServers(force = false): Promise<boolean> {
     const before = serverInfo(saved.base);
     if (!force && !needsRefresh(before)) continue;
     const info = await refresh(saved, before, (url, init) => fetch(url, init));
+    const entries = loadMyServers();
+    const current = entries.find((s) => s.base === saved.base);
+    if (!current || current.token !== saved.token || current.key !== saved.key
+        || current.capabilitiesRequired !== saved.capabilitiesRequired) continue;
     setServerInfo(saved.base, info);
     // A server added before it had an identity (or by an older app) is pinned the first time it proves one.
-    if (info.identity?.state === 'new' && info.identity.key && !saved.key) {
-      saveMyServers(loadMyServers().map((s) => (s.base === saved.base ? { ...s, key: info.identity?.key } : s)));
+    const key = info.identity?.key;
+    if (!info.error && key && (!saved.key || (info.capabilitiesVerified && !saved.capabilitiesRequired))) {
+      saveMyServers(entries.map((s) => s.base === saved.base
+        ? { ...s, key, ...(info.capabilitiesVerified ? { capabilitiesRequired: true } : {}) } : s));
     }
     changed = true;
   }

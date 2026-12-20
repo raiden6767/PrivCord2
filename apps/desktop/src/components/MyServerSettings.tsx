@@ -1,8 +1,16 @@
 import { useState } from 'react';
-import { discover, MAX_SERVERS, MyServerError, type SavedServer } from '../lib/myServer';
+import { candidates, discover, MAX_SERVERS, MyServerError, type SavedServer, type ServerInfo } from '../lib/myServer';
 import { loadMyServers, saveMyServers, serverInfo, setServerInfo } from '../lib/network';
 import { refreshMyServers } from '../lib/myServerLoop';
 import type { ChatEngineApi } from '../lib/engineApi';
+
+function connectionStatus(info: ServerInfo | null): string {
+  if (!info) return 'Checking…';
+  if (info.error) return info.error;
+  if (!info.capabilitiesVerified) return info.turn ? 'Connected. Calls can use its relay.' : 'Connected. Messages only.';
+  const roles = [info.relay && 'messages', info.turn && 'calls'].filter(Boolean).join(' and ');
+  return roles ? `Verified server. Available for ${roles}.` : 'Verified server. No messaging or call relay.';
+}
 
 /** One address (and a token if the server wants one): the relay, STUN and TURN come from the server itself. */
 export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
@@ -12,15 +20,22 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
   const [needsToken, setNeedsToken] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [, bump] = useState(0);
 
   async function add(e: React.FormEvent) {
     e.preventDefault();
     setError('');
     setBusy(true);
     try {
-      const found = await discover(address, token.trim(), (url, init) => fetch(url, init));
-      const next = [...servers.filter((s) => s.base !== found.saved.base), found.saved].slice(-MAX_SERVERS);
+      const origins = candidates(address);
+      const prior = loadMyServers().find((s) => origins.includes(s.base));
+      const found = await discover(prior?.base ?? address, token.trim(), (url, init) => fetch(url, init),
+        Date.now(), prior?.key, prior?.capabilitiesRequired);
+      const current = loadMyServers();
+      const match = current.find((s) => s.base === found.saved.base);
+      if ((match?.key && match.key !== found.saved.key) || (match?.capabilitiesRequired && !found.saved.capabilitiesRequired)) {
+        throw new MyServerError('The saved server changed during this check. Try again.', 'identity-changed');
+      }
+      const next = [...current.filter((s) => s.base !== found.saved.base), found.saved].slice(-MAX_SERVERS);
       saveMyServers(next);
       setServerInfo(found.saved.base, found.info);
       setServers(next);
@@ -37,7 +52,7 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
   }
 
   function remove(base: string) {
-    const next = servers.filter((s) => s.base !== base);
+    const next = loadMyServers().filter((s) => s.base !== base);
     saveMyServers(next);
     setServers(next);
     engine?.reloadNetwork();
@@ -45,10 +60,13 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
 
   async function check() {
     setBusy(true);
-    await refreshMyServers(true);
-    engine?.reloadNetwork();
-    bump((n) => n + 1);
-    setBusy(false);
+    try {
+      await refreshMyServers(true);
+      engine?.reloadNetwork();
+      setServers(loadMyServers());
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -65,7 +83,7 @@ export function MyServerSettings({ engine }: { engine: ChatEngineApi | null }) {
             <div>
               <strong>{s.name}</strong>
               <p className={info?.identity?.state === 'changed' ? 'error small' : 'muted small'} role={info?.identity?.state === 'changed' ? 'alert' : 'status'}>
-                {info?.error ? info.error : info ? `Connected. ${info.turn ? 'Calls can use its relay.' : 'Messages only.'}` : 'Checking…'}
+                {connectionStatus(info)}
               </p>
               {info?.identity && info.identity.state !== 'changed' && (
                 <p className="muted small">
