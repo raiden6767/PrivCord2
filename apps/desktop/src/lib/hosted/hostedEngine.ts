@@ -6,6 +6,7 @@
  * Same job as `RustChatEngine` on Android.
  */
 import {
+  allowsInternetTransport,
   MAX_DIRECT_FILE_BYTES,
   MAX_FILE_BYTES,
   UPLOAD_SLICE_BYTES,
@@ -319,8 +320,9 @@ export class HostedChatEngine implements ChatEngineApi {
         this.offFocus = () => window.removeEventListener('focus', zone);
       }
       const network = this.deps.network();
+      await this.chatTool('battery_idle', '', String(network.transportMode === 'BATTERY_SAVER')).catch(() => undefined);
       await this.engine.call('set_store_forward', {
-        value: network.transportMode !== 'BLUETOOTH_ONLY' && (network.storeForward || network.torMode === true),
+        value: allowsInternetTransport(network.transportMode) && (network.storeForward || network.torMode === true),
       }).catch(() => undefined);
       // Private mode: files between your devices do not go over Tor (they wait for a direct local path).
       await this.engine.call('set_bulk_allowed', { allowed: this.deps.network().torMode !== true }).catch(() => undefined);
@@ -1045,14 +1047,15 @@ export class HostedChatEngine implements ChatEngineApi {
   reloadNetwork(): void {
     this.runtime?.reloadNetwork();
     const network = this.deps.network();
+    void this.chatTool('battery_idle', '', String(network.transportMode === 'BATTERY_SAVER')).catch(() => undefined);
     void this.engine.call('set_store_forward', {
-      value: network.transportMode !== 'BLUETOOTH_ONLY' && (network.storeForward || network.torMode === true),
+      value: allowsInternetTransport(network.transportMode) && (network.storeForward || network.torMode === true),
     }).catch(() => undefined);
   }
 
   enableStoreForward(): void {
-    if (this.deps.network().transportMode === 'BLUETOOTH_ONLY') {
-      this.say('Store-and-forward is unavailable in Bluetooth-only mode.');
+    if (!allowsInternetTransport(this.deps.network().transportMode)) {
+      this.say('Store-and-forward is unavailable in the current connection mode.');
       return;
     }
     this.deps.persistStoreForward();

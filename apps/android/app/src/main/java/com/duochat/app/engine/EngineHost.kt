@@ -199,20 +199,25 @@ object EngineHost {
             while (true) {
                 // Tor mode: this phone makes no direct request to anyone (the relay sockets go through Tor; this HTTP call
                 // does not), so what a server offers is not asked for. Pinned servers still require a current proof.
-                val servers = if (settings.settings.value.network.torMode) emptyList() else settings.settings.value.servers
+                val current = settings.settings.value
+                val servers = if (current.network.torMode || !current.network.transportMode.allowsInternet) {
+                    emptyList()
+                } else current.servers
                 // Publish each result as it arrives. The settings cap the number of probes.
                 channelFlow {
                     for (server in servers) {
                         val before = com.duochat.app.data.MyServerState.get(server.base)
                         if (!com.duochat.app.data.MyServer.needsRefresh(before) && !(retryFailures && before?.error != null)) continue
                         launch {
+                            val policy = settings.settings.value.network
+                            if (policy.torMode || !policy.transportMode.allowsInternet) return@launch
                             val after = com.duochat.app.data.MyServer.refresh(server, before, com.duochat.app.data.MyServer::httpGet)
                             send(server to after)
                         }
                     }
                 }.collect { (server, after) ->
                     val latest = settings.settings.value
-                    if (latest.network.torMode || server !in latest.servers) return@collect
+                    if (latest.network.torMode || !latest.network.transportMode.allowsInternet || server !in latest.servers) return@collect
                     com.duochat.app.data.MyServerState.set(server.base, after)
                     // A server added before it had an identity (or by an older app) is pinned the first time it proves one.
                     val id = after.identity

@@ -147,15 +147,18 @@ fn saved_network_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 fn apply_network(app: &AppHandle, saved: &Value) {
     let network = saved.get("network").and_then(Value::as_str).unwrap_or("{}");
     let config = NetworkConfig::parse(Some(network));
-    let lan_enabled = !crate::tor_active() && config.transport_mode != TransportMode::BluetoothOnly;
+    let tor = crate::tor_active();
+    native(app).configure(network, tor.then(|| crate::TOR_PROXY.to_owned()));
     if let Some(host) = host_of(app) {
-        let _ = host.set_lan_enabled(lan_enabled);
-    }
-    let socks = crate::tor_active().then(|| crate::TOR_PROXY.to_owned());
-    if config.transport_mode == TransportMode::BluetoothOnly {
-        native(app).configure(r#"{"signaling":[]}"#, socks);
-    } else {
-        native(app).configure(network, socks);
+        let _ = host.set_lan_enabled(!tor && config.transport_mode.allows_lan());
+        let _ = host.invoke(
+            "chat_tool",
+            &json!({
+                "action": "battery_idle",
+                "id": "",
+                "value": (config.transport_mode == TransportMode::BatterySaver).to_string(),
+            }),
+        );
     }
 }
 

@@ -3,7 +3,13 @@ package com.duochat.app.data
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class TransportMode { AUTOMATIC, BLUETOOTH_ONLY, INTERNET_ONLY }
+enum class TransportMode {
+    AUTOMATIC, BLUETOOTH_ONLY, OFFLINE_ONLY, INTERNET_ONLY, BATTERY_SAVER;
+
+    val allowsInternet: Boolean get() = this == AUTOMATIC || this == INTERNET_ONLY || this == BATTERY_SAVER
+    val allowsPassiveBluetooth: Boolean get() = this != INTERNET_ONLY && this != BATTERY_SAVER
+    val allowsLan: Boolean get() = this == AUTOMATIC || this == OFFLINE_ONLY || this == BATTERY_SAVER
+}
 
 data class TurnServer(
     val urls: List<String>,

@@ -65,7 +65,7 @@ fn privacy_checkup(i: &CheckupInput) -> Vec<CheckupItem> {
 
 #[derive(Debug, Deserialize)]
 struct HostsInput {
-    /// "AUTOMATIC", "BLUETOOTH_ONLY" or "INTERNET_ONLY".
+    /// The persisted transport mode name.
     mode: String,
     force_relay: bool,
     nostr: Vec<String>,
@@ -103,7 +103,7 @@ fn network_hosts(i: &HostsInput) -> Vec<Value> {
             rows.push((host, why));
         }
     };
-    if i.mode != "BLUETOOTH_ONLY" {
+    if privcord_domain::network::TransportMode::from_setting(&i.mode).allows_internet() {
         for r in &i.nostr {
             add(
                 host_of(r),
