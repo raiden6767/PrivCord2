@@ -1224,6 +1224,8 @@ internal open class UniffiVTableCallbackInterfaceTransportCallbacks(
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -1607,6 +1609,8 @@ internal interface UniffiLib : Library {
     ): RustBuffer.ByValue
     fun uniffi_privcord_ffi_fn_func_server_fingerprint(`key`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_privcord_ffi_fn_func_server_verify_capabilities(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`proof`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+    ): Byte
     fun uniffi_privcord_ffi_fn_func_server_verify_proof(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`sig`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Byte
     fun ffi_privcord_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1732,6 +1736,8 @@ internal interface UniffiLib : Library {
     fun uniffi_privcord_ffi_checksum_func_self_test(
     ): Short
     fun uniffi_privcord_ffi_checksum_func_server_fingerprint(
+    ): Short
+    fun uniffi_privcord_ffi_checksum_func_server_verify_capabilities(
     ): Short
     fun uniffi_privcord_ffi_checksum_func_server_verify_proof(
     ): Short
@@ -2070,6 +2076,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_privcord_ffi_checksum_func_server_fingerprint() != 4302.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_privcord_ffi_checksum_func_server_verify_capabilities() != 21199.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_privcord_ffi_checksum_func_server_verify_proof() != 187.toShort()) {
@@ -8227,6 +8236,10 @@ data class DeviceDto (
      * Whether both devices reported the same durably applied chat history, if checked.
      */
     var `syncConfirmed`: kotlin.Boolean?, 
+    var `mediaSyncEnabled`: kotlin.Boolean?, 
+    var `mediaPendingFiles`: kotlin.Long?, 
+    var `mediaPendingBytes`: kotlin.Long?, 
+    var `mediaReportedAt`: kotlin.Long?, 
     /**
      * Not heard from for 90 days: offer "Remove or reconnect".
      */
@@ -8252,6 +8265,10 @@ public object FfiConverterTypeDeviceDto: FfiConverterRustBuffer<DeviceDto> {
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalLong.read(buf),
             FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
+            FfiConverterOptionalLong.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterOptionalLong.read(buf),
         )
@@ -8264,6 +8281,10 @@ public object FfiConverterTypeDeviceDto: FfiConverterRustBuffer<DeviceDto> {
             FfiConverterBoolean.allocationSize(value.`thisDevice`) +
             FfiConverterOptionalLong.allocationSize(value.`lastSeen`) +
             FfiConverterOptionalBoolean.allocationSize(value.`syncConfirmed`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`mediaSyncEnabled`) +
+            FfiConverterOptionalLong.allocationSize(value.`mediaPendingFiles`) +
+            FfiConverterOptionalLong.allocationSize(value.`mediaPendingBytes`) +
+            FfiConverterOptionalLong.allocationSize(value.`mediaReportedAt`) +
             FfiConverterBoolean.allocationSize(value.`stale`) +
             FfiConverterOptionalLong.allocationSize(value.`removalAt`)
     )
@@ -8275,6 +8296,10 @@ public object FfiConverterTypeDeviceDto: FfiConverterRustBuffer<DeviceDto> {
             FfiConverterBoolean.write(value.`thisDevice`, buf)
             FfiConverterOptionalLong.write(value.`lastSeen`, buf)
             FfiConverterOptionalBoolean.write(value.`syncConfirmed`, buf)
+            FfiConverterOptionalBoolean.write(value.`mediaSyncEnabled`, buf)
+            FfiConverterOptionalLong.write(value.`mediaPendingFiles`, buf)
+            FfiConverterOptionalLong.write(value.`mediaPendingBytes`, buf)
+            FfiConverterOptionalLong.write(value.`mediaReportedAt`, buf)
             FfiConverterBoolean.write(value.`stale`, buf)
             FfiConverterOptionalLong.write(value.`removalAt`, buf)
     }
@@ -10719,6 +10744,18 @@ sealed class FfiException: kotlin.Exception() {
             get() = ""
     }
     
+    class BackupIncomplete(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+    
+    class OutboxFull(
+        ) : FfiException() {
+        override val message
+            get() = ""
+    }
+    
 
     companion object ErrorHandler : UniffiRustCallStatusErrorHandler<FfiException> {
         override fun lift(error_buf: RustBuffer.ByValue): FfiException = FfiConverterTypeFfiError.lift(error_buf)
@@ -10770,6 +10807,8 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             33 -> FfiException.WeakPassphrase()
             34 -> FfiException.BackupUnreadable()
             35 -> FfiException.BackupNotYours()
+            36 -> FfiException.BackupIncomplete()
+            37 -> FfiException.OutboxFull()
             else -> throw RuntimeException("invalid error enum value, something is very wrong!!")
         }
     }
@@ -10916,6 +10955,14 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
                 // Add the size for the Int that specifies the variant plus the size needed for all fields
                 4UL
             )
+            is FfiException.BackupIncomplete -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
+            is FfiException.OutboxFull -> (
+                // Add the size for the Int that specifies the variant plus the size needed for all fields
+                4UL
+            )
         }
     }
 
@@ -11059,6 +11106,14 @@ public object FfiConverterTypeFfiError : FfiConverterRustBuffer<FfiException> {
             }
             is FfiException.BackupNotYours -> {
                 buf.putInt(35)
+                Unit
+            }
+            is FfiException.BackupIncomplete -> {
+                buf.putInt(36)
+                Unit
+            }
+            is FfiException.OutboxFull -> {
+                buf.putInt(37)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -12765,6 +12820,18 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
     uniffiRustCall() { _status ->
     UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_server_fingerprint(
         FfiConverterString.lower(`key`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Checks the server's signed capability response against the current challenge.
+         */ fun `serverVerifyCapabilities`(`key`: kotlin.String, `nonce`: kotlin.String, `proof`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.INSTANCE.uniffi_privcord_ffi_fn_func_server_verify_capabilities(
+        FfiConverterString.lower(`key`),FfiConverterString.lower(`nonce`),FfiConverterString.lower(`proof`),_status)
 }
     )
     }

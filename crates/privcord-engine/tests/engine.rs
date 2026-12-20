@@ -11,15 +11,18 @@ use privcord_crypto::{
     card::ContactCard, identity::Identity, rng::SeededEntropy, secure_channel::SecureChannel,
 };
 use privcord_domain::{
-    message::DeliveryState,
+    message::{ChatMessage, DeliveryState},
     privacy::ContactTrust,
     state::{ConnectionFailure, ConnectionPath, ConnectionState},
-    ConversationId, UserId,
+    ConversationId, MessageId, UserId,
 };
-use privcord_engine::{core::RETRY_AFTER_MS, Core, EngineEvent, ErrorCode, EventStream, Ports};
+use privcord_engine::{
+    core::{MAX_OUTBOX_ENTRIES, RETRY_AFTER_MS},
+    Core, EngineEvent, ErrorCode, EventStream, LinkSecurity, Ports,
+};
 use privcord_ports::{
     testing::{FakeClock, MemorySecureStore, MemoryStorage, RecordingNotifier, RecordingTransport},
-    Notification, Storage,
+    Clock, Notification, OutboxEntry, Storage, StorageOp, StoredMessage,
 };
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -322,6 +325,92 @@ fn messages_written_offline_are_kept_and_sent_when_the_link_comes_up() {
 }
 
 #[test]
+fn outbox_capacity_keeps_pending_work_intact_and_admits_a_group_atomically() {
+    let (mut a, _, au, bu) = pair();
+    let carol = fresh("carol", &a.clock);
+    let card = carol.core.own_card(Some("Carol")).unwrap();
+    let cu = a.core.add_contact(&card, ContactTrust::Verified).unwrap();
+    let group = a
+        .core
+        .create_group("Trip", &[bu.clone(), cu.clone()])
+        .unwrap();
+    let now = a.clock.now_ms();
+    let mut ops = Vec::with_capacity((MAX_OUTBOX_ENTRIES - 1) * 2);
+    for n in 0..MAX_OUTBOX_ENTRIES - 1 {
+        let id = MessageId::new(format!("existing-{n}")).unwrap();
+        ops.push(StorageOp::InsertMessage(StoredMessage {
+            conversation: ConversationId::Direct(bu.clone()),
+            message: ChatMessage::outgoing(au.clone(), "pending", now, id.clone(), None).unwrap(),
+        }));
+        ops.push(StorageOp::PutOutbox(OutboxEntry {
+            message_id: id,
+            recipient: bu.clone(),
+            attempts: 0,
+            next_try_ms: now,
+        }));
+    }
+    a.storage.apply(&ops).unwrap();
+    let (storage, secure, clock) = (a.storage.clone(), a.secure.clone(), a.clock.clone());
+    drop(a);
+    let mut a = boot("alice-restarted", storage, secure, clock);
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES - 1);
+    let before = a.storage.messages().unwrap().len();
+    assert_eq!(
+        a.core.send_group_message(&group, "needs two slots", None),
+        Err(ErrorCode::OutboxFull)
+    );
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES - 1);
+    assert_eq!(a.storage.messages().unwrap().len(), before);
+
+    let last_slot = a.core.send_message(&cu, "last slot", None).unwrap();
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES);
+    assert_eq!(a.core.retry_message(&last_slot), Ok(()));
+    assert_eq!(
+        a.core
+            .send_file(&bu, "note.txt", "text/plain", b"test".to_vec(), None),
+        Err(ErrorCode::OutboxFull)
+    );
+    assert_eq!(
+        a.core.send_message(&bu, "queue is full", None),
+        Err(ErrorCode::OutboxFull)
+    );
+    assert_eq!(a.storage.messages().unwrap().len(), before + 1);
+
+    a.core.send_message(&au, "local note", None).unwrap();
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES);
+    let scheduled = a
+        .core
+        .schedule_message(bu.as_str(), false, "send later", now)
+        .unwrap();
+    a.core.tick();
+    assert_eq!(a.core.scheduled()[0].id, scheduled);
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES);
+    a.core.delete_message(&last_slot, false).unwrap();
+    a.core.tick();
+    assert!(a.core.scheduled().is_empty());
+    assert_eq!(a.storage.outbox().unwrap().len(), MAX_OUTBOX_ENTRIES);
+
+    for n in 0..2 {
+        a.core
+            .delete_message(&MessageId::new(format!("existing-{n}")).unwrap(), false)
+            .unwrap();
+    }
+    let sent = a
+        .core
+        .send_group_message(&group, "two slots available", None)
+        .unwrap();
+    let outbox = a.storage.outbox().unwrap();
+    assert_eq!(outbox.len(), MAX_OUTBOX_ENTRIES);
+    assert_eq!(
+        outbox
+            .iter()
+            .filter(|entry| entry.message_id == sent)
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn a_lost_receipt_causes_a_resend_that_is_stored_once() {
     let (mut a, mut b, au, bu) = pair();
     connect(&mut a, &mut b, &au, &bu);
@@ -342,6 +431,109 @@ fn a_lost_receipt_causes_a_resend_that_is_stored_once() {
         "stored once despite two deliveries"
     );
     assert_eq!(status(&a, &id), DeliveryState::Delivered);
+}
+
+#[test]
+fn an_unacknowledged_message_survives_a_restart_between_authenticated_routes() {
+    let (mut a, mut b, au, bu) = pair();
+    connect(&mut a, &mut b, &au, &bu);
+    let id = a
+        .core
+        .send_message(&bu, "carry across routes", None)
+        .unwrap();
+    for (_, frame) in a.transport.drain() {
+        b.core.frame_received(&au, &frame);
+    }
+    drop(b.transport.drain());
+    assert_eq!(status(&a, &id), DeliveryState::Sent);
+    assert_eq!(
+        a.storage.outbox().unwrap()[0].next_try_ms,
+        a.clock.now_ms() + RETRY_AFTER_MS
+    );
+
+    a.core.link_down(&bu);
+    b.core.link_down(&au);
+    assert_eq!(a.storage.outbox().unwrap()[0].next_try_ms, a.clock.now_ms());
+    let (storage, secure, clock) = (a.storage.clone(), a.secure.clone(), a.clock.clone());
+    drop(a);
+    let mut a = boot("alice-restarted", storage, secure, clock);
+    a.transport.set_connected(&bu, true);
+    b.transport.set_connected(&au, true);
+    a.core
+        .link_up_with(&bu, ConnectionPath::Bluetooth, LinkSecurity::Layered)
+        .unwrap();
+    assert_eq!(status(&a, &id), DeliveryState::Sent);
+    b.core
+        .link_up_with(&au, ConnectionPath::Bluetooth, LinkSecurity::Layered)
+        .unwrap();
+    pump(&mut a, &mut b, &au, &bu);
+
+    assert_eq!(
+        state_of(&a, &bu),
+        ConnectionState::Connected {
+            path: ConnectionPath::Bluetooth
+        }
+    );
+    assert_eq!(texts(&b, &au), vec!["carry across routes"]);
+    assert_eq!(status(&a, &id), DeliveryState::Delivered);
+    assert!(a.storage.outbox().unwrap().is_empty());
+}
+
+#[test]
+fn cancelling_unsent_text_clears_the_persistent_outbox_before_reconnection() {
+    let (mut a, mut b, au, bu) = pair();
+    let id = a
+        .core
+        .send_message(&bu, "cancel before reconnecting", None)
+        .unwrap();
+    assert_eq!(status(&a, &id), DeliveryState::Queued);
+    a.core.delete_message(&id, false).unwrap();
+    assert!(a.storage.outbox().unwrap().is_empty());
+
+    connect(&mut a, &mut b, &au, &bu);
+    assert!(texts(&b, &au).is_empty());
+}
+
+#[test]
+fn unanswered_text_retries_back_off_without_blocking_new_messages() {
+    let (mut a, mut b, au, bu) = pair();
+    connect(&mut a, &mut b, &au, &bu);
+    let id = a.core.send_message(&bu, "keeps waiting", None).unwrap();
+    drop(a.transport.drain());
+    let pending = |a: &Node| {
+        a.storage
+            .outbox()
+            .unwrap()
+            .into_iter()
+            .find(|e| e.message_id == id)
+            .unwrap()
+    };
+    for (attempts, target_ms) in [
+        (1, 20_000),
+        (2, 40_000),
+        (3, 80_000),
+        (4, 120_000),
+        (5, 120_000),
+    ] {
+        let entry = pending(&a);
+        let wait = entry.next_try_ms - a.clock.now_ms();
+        assert_eq!(entry.attempts, attempts);
+        assert!(
+            (target_ms - 999..=target_ms).contains(&wait),
+            "retry wait {wait}"
+        );
+        pass_time(&mut a, &mut b, &au, &bu, wait - 1);
+        assert_eq!(pending(&a).attempts, attempts);
+        a.clock.advance(1);
+        a.core.tick();
+        drop(a.transport.drain());
+    }
+
+    let newer = a.core.send_message(&bu, "new message", None).unwrap();
+    pump(&mut a, &mut b, &au, &bu);
+    assert_eq!(texts(&b, &au), vec!["new message"]);
+    assert_eq!(status(&a, &newer), DeliveryState::Delivered);
+    assert_eq!(status(&a, &id), DeliveryState::Sent);
 }
 
 #[test]

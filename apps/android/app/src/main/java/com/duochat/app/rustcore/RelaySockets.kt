@@ -61,7 +61,7 @@ class RelaySockets(
     private fun now() = System.currentTimeMillis()
 
     private fun configured(): Boolean =
-        network().transportMode != com.duochat.app.data.TransportMode.BLUETOOTH_ONLY && network().signaling.isNotEmpty()
+        network().transportMode.allowsInternet && network().signaling.isNotEmpty()
 
     /** (Re)build the Rust client from the current settings and listen on every mailbox again. */
     @Synchronized

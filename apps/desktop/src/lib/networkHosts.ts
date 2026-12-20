@@ -1,4 +1,4 @@
-import type { NetworkConfig } from '@duochat/protocol';
+import { allowsInternetTransport, type NetworkConfig } from '@duochat/protocol';
 
 export interface HostRow {
   host: string;
@@ -25,7 +25,7 @@ export function networkHosts(n: NetworkConfig, updates = false): HostRow[] {
     if (host && !rows.some((r) => r.host === host && r.why === why)) rows.push({ host, why });
   };
   const tor = n.torMode === true;
-  if (n.transportMode !== 'BLUETOOTH_ONLY') {
+  if (allowsInternetTransport(n.transportMode)) {
     for (const s of n.signaling) {
       if (s.kind === 'nostr') {
         for (const r of s.relays) {

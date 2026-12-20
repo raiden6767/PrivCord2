@@ -139,8 +139,27 @@ const PQ_SETUP_MS: i64 = 10_000;
 const RESET_MIN_GAP_MS: i64 = 500;
 const IDLE_RELAY_RETRY_MS: i64 = 60_000;
 const LINK_HANDSHAKE_MS: i64 = 20_000;
-/// How long to wait for a delivery receipt before sending a message again.
+/// Initial wait for a text delivery receipt.
 pub const RETRY_AFTER_MS: i64 = 20_000;
+/// Maximum pending recipient deliveries admitted by new sends on this device.
+pub const MAX_OUTBOX_ENTRIES: usize = 4_096;
+const MAX_TEXT_RETRY_AFTER_MS: i64 = 120_000;
+
+/// Space repeated retries without consuming session entropy.
+fn text_retry_delay(entry: &OutboxEntry) -> i64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+
+    if entry.attempts == 0 {
+        return RETRY_AFTER_MS;
+    }
+    let delay = (RETRY_AFTER_MS << entry.attempts.min(3)).min(MAX_TEXT_RETRY_AFTER_MS);
+    let mut hash = DefaultHasher::new();
+    entry.message_id.hash(&mut hash);
+    entry.recipient.hash(&mut hash);
+    entry.attempts.hash(&mut hash);
+    let jitter = i64::try_from(hash.finish() % 1_000).unwrap_or_default();
+    delay - jitter
+}
 /// How long a file is left to arrive (and be acknowledged) before it is sent again.
 pub const FILE_RETRY_AFTER_MS: i64 = 120_000;
 /// How long to wait before offering a file again to someone who was busy receiving others.
@@ -603,7 +622,7 @@ impl Core {
         self.channel_subscribed.clear();
         self.channel_people.clear();
         self.groups = None;
-        self.load_keys();
+        self.load_keys()?;
         self.move_legacy_ids()?;
         for stored in self.ports.storage.contacts()? {
             if let Some(contact) = ContactCard::decode(&stored.card).filter(|c| c.uid == stored.uid)
@@ -632,8 +651,8 @@ impl Core {
         }
         self.deleted = self.ports.storage.deleted()?.into_iter().collect();
         self.load_muted()?;
-        self.load_prefs();
-        self.load_transfer_preferences();
+        self.load_prefs()?;
+        self.load_transfer_preferences()?;
         self.group_only = self
             .ports
             .storage
@@ -1138,6 +1157,7 @@ impl Core {
     /// The adapter lost the link. Identity and message state are untouched; only the session ends.
     pub fn link_down(&mut self, peer: &UserId) {
         self.diag("link", "link down", peer.as_str());
+        let was_ready = self.peers.get(peer).is_some_and(Peer::ready);
         self.game_link_down(peer);
         self.media_link_down(peer);
         if let Some(p) = self.peers.get_mut(peer) {
@@ -1151,6 +1171,9 @@ impl Core {
             p.file_seen.clear();
         }
         self.retry_files_now(peer);
+        if was_ready {
+            self.retry_text_after_disconnect(peer);
+        }
         self.step(peer, ConnectionEvent::Closed);
         if self
             .peers
@@ -1163,6 +1186,7 @@ impl Core {
 
     fn fail(&mut self, peer: &UserId, reason: ConnectionFailure) {
         self.diag("link", "link failed", &format!("{peer} reason={reason:?}"));
+        let was_ready = self.peers.get(peer).is_some_and(Peer::ready);
         self.game_link_down(peer);
         self.media_link_down(peer);
         if let Some(p) = self.peers.get_mut(peer) {
@@ -1175,12 +1199,43 @@ impl Core {
             p.file_seen.clear();
         }
         self.retry_files_now(peer);
+        if was_ready {
+            self.retry_text_after_disconnect(peer);
+        }
         self.step(peer, ConnectionEvent::Failed(reason));
         if !matches!(
             self.peers.get(peer).map(|p| p.state),
             Some(ConnectionState::Failed { .. })
         ) {
             self.set_state(peer, ConnectionState::Failed { reason });
+        }
+    }
+
+    /// A replacement authenticated link can retry unacknowledged text immediately.
+    /// Save the deadline so restarting between links does not restore the previous wait.
+    fn retry_text_after_disconnect(&mut self, peer: &UserId) {
+        let recipient = Self::person_of(peer);
+        if self.person_ready(&recipient) {
+            return;
+        }
+        let now = self.now();
+        let mut ops = Vec::new();
+        for entry in &mut self.outbox {
+            if entry.recipient == recipient
+                && entry.attempts > 0
+                && entry.next_try_ms > now
+                && self
+                    .messages
+                    .meta(&entry.message_id)
+                    .is_some_and(|m| m.kind == MessageKind::Text)
+            {
+                entry.next_try_ms = now;
+                ops.push(StorageOp::PutOutbox(entry.clone()));
+            }
+        }
+        if !ops.is_empty() && self.ports.storage.apply(&ops).is_err() {
+            // The pending message stays in storage and can still retry promptly in this process.
+            self.diag("send", "could not save retry deadline", "");
         }
     }
 
@@ -1846,6 +1901,13 @@ impl Core {
         MessageId::new(format!("{}-{random}", author_tag(&own))).map_err(|_| ErrorCode::Crypto)
     }
 
+    fn require_outbox_room(&self, additional: usize) -> Result<(), ErrorCode> {
+        if additional > MAX_OUTBOX_ENTRIES.saturating_sub(self.outbox.len()) {
+            return Err(ErrorCode::OutboxFull);
+        }
+        Ok(())
+    }
+
     /// Write a message to someone. It is stored with its outbox entry in one atomic step, so a crash can never lose it
     /// or leave it half-recorded; it is then sent as soon as the link is up.
     pub fn send_message(
@@ -1873,6 +1935,7 @@ impl Core {
         if !to_self && !self.may_start_direct(peer) {
             return Err(ErrorCode::DirectNotAllowed);
         }
+        self.require_outbox_room(usize::from(!to_self))?;
         let reply = match reply_to {
             None => None,
             Some(id) => {
@@ -1982,6 +2045,14 @@ impl Core {
             .filter(|o| o.recipient == who && o.next_try_ms <= now)
             .cloned()
             .collect();
+        if !due.is_empty() && !self.record_before_delivery() {
+            self.diag(
+                "sync",
+                "message held until its sync record is saved",
+                "storage is unavailable; the queued message will retry",
+            );
+            return;
+        }
         for entry in due {
             let Some(row) = self.messages.meta(&entry.message_id) else {
                 continue;
@@ -2006,8 +2077,9 @@ impl Core {
             let wait = if is_file {
                 FILE_RETRY_AFTER_MS
             } else {
-                RETRY_AFTER_MS
+                text_retry_delay(&entry)
             };
+            let attempts = entry.attempts.saturating_add(1);
             let all_sent = frames.iter().all(|f| self.send_secure(peer, f));
             if !all_sent {
                 self.diag(
@@ -2020,11 +2092,7 @@ impl Core {
             self.diag(
                 "send",
                 "sent from the queue",
-                &format!(
-                    "to={peer} msg={} attempt={}",
-                    entry.message_id,
-                    entry.attempts + 1
-                ),
+                &format!("to={peer} msg={} attempt={}", entry.message_id, attempts),
             );
             if is_file {
                 self.file_waits.insert(
@@ -2033,8 +2101,8 @@ impl Core {
                 );
             }
             let next = OutboxEntry {
-                attempts: entry.attempts + 1,
-                next_try_ms: now + wait,
+                attempts,
+                next_try_ms: now.saturating_add(wait),
                 ..entry.clone()
             };
             let mut ops = vec![StorageOp::PutOutbox(next.clone())];
@@ -2787,6 +2855,7 @@ impl Core {
             .iter()
             .filter_map(|u| UserId::new(u.as_str()).ok())
             .collect();
+        self.require_outbox_room(recipients.len())?;
         let gid = GroupId::new(group_id).map_err(|_| ErrorCode::NoSuchGroup)?;
         let reply = match reply_to {
             None => None,
@@ -2906,6 +2975,16 @@ impl Core {
                 .unwrap_or_default(),
             ConversationId::Channel(_) => return Ok(()),
         };
+        let additional = recipients
+            .iter()
+            .filter(|r| {
+                !self
+                    .outbox
+                    .iter()
+                    .any(|o| &o.message_id == id && &o.recipient == *r)
+            })
+            .count();
+        self.require_outbox_room(additional)?;
         let now = self.now();
         let entries: Vec<OutboxEntry> = recipients
             .iter()
@@ -3074,6 +3153,7 @@ impl Core {
         {
             return Err(ErrorCode::BadFile);
         }
+        self.require_outbox_room(recipients.len())?;
         let reply = match reply_to {
             None => None,
             Some(id) => {
@@ -4002,6 +4082,8 @@ impl Core {
     ) -> (Snapshot, Vec<(String, u64)>) {
         let removals = self.pending_removals();
         let sync_confirmations = self.device_sync_confirmations();
+        let media_report_times = self.sync_report_times();
+        let local_media_report = self.local_media_sync_report();
         // Safety numbers cover the account key, which every device of the account knows.
         let own = self.account.as_ref().map(|(sign, _)| sign);
         let contacts = self
@@ -4150,6 +4232,40 @@ impl Core {
                                 this_device: self.device_id.as_deref() == Some(d.id.as_str()),
                                 last_seen,
                                 sync_confirmed: sync_confirmations.get(d.id.as_str()).copied(),
+                                media_sync_enabled: if self.device_id.as_deref()
+                                    == Some(d.id.as_str())
+                                {
+                                    local_media_report.as_ref().map(|r| r.enabled)
+                                } else {
+                                    self.remote_media_sync_report(&d.id).map(|r| r.enabled)
+                                },
+                                media_pending_files: if self.device_id.as_deref()
+                                    == Some(d.id.as_str())
+                                {
+                                    local_media_report
+                                        .as_ref()
+                                        .map(|r| i64::from(r.pending_files))
+                                } else {
+                                    self.remote_media_sync_report(&d.id)
+                                        .map(|r| i64::from(r.pending_files))
+                                },
+                                media_pending_bytes: if self.device_id.as_deref()
+                                    == Some(d.id.as_str())
+                                {
+                                    local_media_report
+                                        .as_ref()
+                                        .and_then(|r| i64::try_from(r.pending_bytes).ok())
+                                } else {
+                                    self.remote_media_sync_report(&d.id)
+                                        .and_then(|r| i64::try_from(r.pending_bytes).ok())
+                                },
+                                media_reported_at: if self.device_id.as_deref()
+                                    == Some(d.id.as_str())
+                                {
+                                    Some(now)
+                                } else {
+                                    media_report_times.get(&d.id).copied()
+                                },
                                 stale: now - last_seen.unwrap_or(d.added_at)
                                     >= removal::STALE_AFTER_MS,
                                 removal_at: removals

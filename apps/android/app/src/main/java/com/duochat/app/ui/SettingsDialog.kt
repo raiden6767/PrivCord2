@@ -639,6 +639,11 @@ fun SettingsDialog(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        Text(
+                            "Signaling online means devices can find each other; it does not prove a live data path is working. Open a chat's delivery details to see its actual route. A reachable TURN server may be needed on restrictive networks; store-and-forward can queue messages but does not carry live files.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Spacer(Modifier.height(8.dp))
                         val hostsJson by androidx.compose.runtime.produceState("[]", settings.network, settings.updateChecks) {
                             value = insight("hosts", com.duochat.app.data.hostsInput(settings.network, settings.updateChecks))
@@ -675,7 +680,12 @@ fun SettingsDialog(
                             ToggleRow(
                                 title = "Bluetooth mesh (relay for nearby phones)",
                                 description = "Relay messages through nearby PrivCord phones without internet. Uses more battery and makes your phone visible as a nearby PrivCord device." +
-                                    if (settings.mesh) " Nearby phones linked: ${state.meshLinks}." else "",
+                                    when {
+                                        settings.network.transportMode == com.duochat.app.data.TransportMode.INTERNET_ONLY -> " Paused in Internet only."
+                                        settings.network.transportMode == com.duochat.app.data.TransportMode.BATTERY_SAVER -> " Paused in Battery saver."
+                                        settings.mesh -> " Nearby phones linked: ${state.meshLinks}."
+                                        else -> ""
+                                    },
                                 checked = settings.mesh,
                                 onChange = { on ->
                                     if (!on) onUpdateSettings { copy(mesh = false) }
@@ -693,12 +703,24 @@ fun SettingsDialog(
                             ChoiceChip("Automatic", settings.network.transportMode == com.duochat.app.data.TransportMode.AUTOMATIC) {
                                 onUpdateSettings { copy(network = network.copy(transportMode = com.duochat.app.data.TransportMode.AUTOMATIC)) }
                             }
+                            ChoiceChip("Battery saver", settings.network.transportMode == com.duochat.app.data.TransportMode.BATTERY_SAVER) {
+                                onUpdateSettings { copy(network = network.copy(transportMode = com.duochat.app.data.TransportMode.BATTERY_SAVER)) }
+                            }
+                            ChoiceChip("Offline only", settings.network.transportMode == com.duochat.app.data.TransportMode.OFFLINE_ONLY) {
+                                onUpdateSettings { copy(network = network.copy(transportMode = com.duochat.app.data.TransportMode.OFFLINE_ONLY)) }
+                            }
                             ChoiceChip("Bluetooth only", settings.network.transportMode == com.duochat.app.data.TransportMode.BLUETOOTH_ONLY) {
                                 onUpdateSettings { copy(network = network.copy(transportMode = com.duochat.app.data.TransportMode.BLUETOOTH_ONLY)) }
                             }
                             ChoiceChip("Internet only", settings.network.transportMode == com.duochat.app.data.TransportMode.INTERNET_ONLY) {
                                 onUpdateSettings { copy(network = network.copy(transportMode = com.duochat.app.data.TransportMode.INTERNET_ONLY)) }
                             }
+                        }
+                        if (settings.network.transportMode == com.duochat.app.data.TransportMode.BATTERY_SAVER) {
+                            Text("Pauses automatic Bluetooth searches and mesh relay. You can still connect over Bluetooth manually.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (settings.network.transportMode == com.duochat.app.data.TransportMode.OFFLINE_ONLY) {
+                            Text("Uses paired Bluetooth and local Wi-Fi between linked devices. Internet messaging is paused.", style = MaterialTheme.typography.bodySmall)
                         }
                         Spacer(Modifier.height(8.dp))
                         SectionTitle("Network")
@@ -1246,6 +1268,8 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
     var needsToken by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val canDiscover = settings.network.transportMode.allowsInternet && !settings.network.torMode
+    val latestCanDiscover by androidx.compose.runtime.rememberUpdatedState(canDiscover)
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     SectionTitle("Use my server")
     Text(
@@ -1255,11 +1279,19 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
     )
     settings.servers.forEach { server ->
         val info = com.duochat.app.data.MyServerState.get(server.base)
+        val status = when {
+            info == null -> "Checking…"
+            info.error != null -> info.error
+            info.capabilitiesVerified -> {
+                val roles = listOfNotNull("messages".takeIf { info.relay }, "calls".takeIf { info.turn != null })
+                if (roles.isEmpty()) "Verified server. No messaging or call relay."
+                else "Verified server. Available for ${roles.joinToString(" and ")}."
+            }
+            info.turn != null -> "Connected. Calls can use its relay."
+            else -> "Connected. Messages only."
+        }
         Spacer(Modifier.height(6.dp))
-        DetailRow(
-            server.name,
-            info?.error ?: if (info == null) "Checking\u2026" else if (info.turn != null) "Connected. Calls can use its relay." else "Connected. Messages only.",
-        )
+        DetailRow(server.name, status)
         info?.identity?.takeIf { it.state != com.duochat.app.data.ServerIdentity.State.CHANGED }?.let { id ->
             Text(
                 when (id.state) {
@@ -1279,7 +1311,7 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
         DuoTextField(
             value = address,
             onValueChange = { address = it },
-            label = { Text("Server address") },
+            label = { Text("Server address or bootstrap link") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1293,28 +1325,53 @@ private fun MyServerBlock(settings: AppSettings, onUpdateSettings: (AppSettings.
             )
         }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
-        if (settings.network.torMode) {
+        if (!canDiscover) {
             Text(
-                "Private mode (Tor) is on: the app will not contact the server directly to look it up. Turn it off to add a server.",
+                "The current connection mode pauses server discovery.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
         Button(
-            enabled = !busy && address.isNotBlank() && !settings.network.torMode,
+            enabled = !busy && address.isNotBlank() && canDiscover,
             onClick = {
                 busy = true
                 error = null
+                val input = address
+                val suppliedToken = token.trim()
+                val origins = com.duochat.app.data.MyServer.candidates(input)
+                val prior = settings.servers.firstOrNull { it.base in origins }
                 scope.launch {
                     val result = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching { com.duochat.app.data.MyServer.discover(address, token.trim(), com.duochat.app.data.MyServer::httpGet) }
+                        runCatching {
+                            com.duochat.app.data.MyServer.discover(
+                                input, suppliedToken, { url, supplied ->
+                                    check(latestCanDiscover)
+                                    com.duochat.app.data.MyServer.httpGet(url, supplied)
+                                },
+                                pinned = prior?.key.orEmpty(), capabilitiesRequired = prior?.capabilitiesRequired == true,
+                                configuredBase = prior?.base,
+                            )
+                        }
                     }
                     busy = false
                     result.onSuccess { (saved, info) ->
-                        com.duochat.app.data.MyServerState.set(saved.base, info)
-                        onUpdateSettings { copy(servers = (servers.filter { it.base != saved.base } + saved).takeLast(com.duochat.app.data.MyServer.MAX_SERVERS)) }
-                        address = ""
-                        token = ""
-                        needsToken = false
+                        onUpdateSettings {
+                            val match = servers.firstOrNull { it.base == saved.base }
+                            if ((match != null && match.key.isNotEmpty() && match.key != saved.key) ||
+                                (match?.capabilitiesRequired == true && !saved.capabilitiesRequired)
+                            ) {
+                                error = "The saved server changed during this check. Try again."
+                                this
+                            } else {
+                                com.duochat.app.data.MyServerState.set(saved.base, info)
+                                copy(servers = (servers.filter { it.base != saved.base } + saved).takeLast(com.duochat.app.data.MyServer.MAX_SERVERS))
+                            }
+                        }
+                        if (error == null) {
+                            address = ""
+                            token = ""
+                            needsToken = false
+                        }
                     }.onFailure {
                         val kind = (it as? com.duochat.app.data.MyServerException)?.kind
                         if (kind == com.duochat.app.data.MyServerException.Kind.NEEDS_TOKEN || kind == com.duochat.app.data.MyServerException.Kind.UNAUTHORIZED) needsToken = true

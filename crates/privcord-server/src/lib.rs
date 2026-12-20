@@ -14,6 +14,7 @@ pub mod identity;
 pub mod limits;
 pub mod nat;
 pub mod net;
+pub mod node;
 pub mod nostr;
 pub mod peers;
 pub mod portmap;
