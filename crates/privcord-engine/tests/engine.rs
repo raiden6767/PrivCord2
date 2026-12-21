@@ -17,7 +17,7 @@ use privcord_domain::{
     ConversationId, MessageId, UserId,
 };
 use privcord_engine::{
-    core::{MAX_OUTBOX_ENTRIES, RETRY_AFTER_MS},
+    core::{DIRECT_TEXT_DELIVERY_WINDOW_MS, MAX_OUTBOX_ENTRIES, RETRY_AFTER_MS},
     Core, EngineEvent, ErrorCode, EventStream, LinkSecurity, Ports,
 };
 use privcord_ports::{
@@ -347,6 +347,7 @@ fn outbox_capacity_keeps_pending_work_intact_and_admits_a_group_atomically() {
             recipient: bu.clone(),
             attempts: 0,
             next_try_ms: now,
+            expires_at_ms: None,
         }));
     }
     a.storage.apply(&ops).unwrap();
@@ -492,6 +493,70 @@ fn cancelling_unsent_text_clears_the_persistent_outbox_before_reconnection() {
 
     connect(&mut a, &mut b, &au, &bu);
     assert!(texts(&b, &au).is_empty());
+}
+
+#[test]
+fn direct_texts_expire_after_restart_and_can_be_retried_explicitly() {
+    let (mut a, mut b, au, bu) = pair();
+    let id = a.core.send_message(&bu, "keep my text", None).unwrap();
+    let deadline = a.clock.now_ms() + DIRECT_TEXT_DELIVERY_WINDOW_MS;
+    assert_eq!(a.storage.outbox().unwrap()[0].expires_at_ms, Some(deadline));
+    a.clock.advance(DIRECT_TEXT_DELIVERY_WINDOW_MS);
+    let mut a = boot(
+        "alice",
+        a.storage.clone(),
+        a.secure.clone(),
+        a.clock.clone(),
+    );
+    // Before the first tick, reconnect must not transmit the expired message.
+    connect(&mut a, &mut b, &au, &bu);
+    assert!(texts(&b, &au).is_empty());
+    a.storage.fail_next_applies(1);
+    a.core.tick();
+    assert_eq!(a.storage.outbox().unwrap().len(), 1);
+    assert_eq!(status(&a, &id), DeliveryState::Queued);
+    a.core.tick();
+    assert!(a.storage.outbox().unwrap().is_empty());
+    assert_eq!(status(&a, &id), DeliveryState::Failed);
+    assert_eq!(texts(&a, &bu), ["keep my text"]);
+    a.core.retry_message(&id).unwrap();
+    assert_eq!(
+        a.storage.outbox().unwrap()[0].expires_at_ms,
+        Some(deadline + DIRECT_TEXT_DELIVERY_WINDOW_MS),
+    );
+    pump(&mut a, &mut b, &au, &bu);
+    assert_eq!(texts(&b, &au), ["keep my text"]);
+    assert_eq!(status(&a, &id), DeliveryState::Delivered);
+}
+
+#[test]
+fn native_backup_keeps_a_direct_text_delivery_deadline() {
+    let (mut a, _, _, bu) = pair();
+    let id = a
+        .core
+        .send_message(&bu, "pending in the backup", None)
+        .unwrap();
+    let deadline = a.clock.now_ms() + DIRECT_TEXT_DELIVERY_WINDOW_MS;
+    let backup = a.core.export_backup("a test backup passphrase").unwrap();
+    a.clock.advance(DIRECT_TEXT_DELIVERY_WINDOW_MS + 1);
+    let mut restored = boot(
+        "restored",
+        MemoryStorage::new(),
+        MemorySecureStore::new(),
+        a.clock,
+    );
+    restored.core.recover_identity(&a.phrase, "").unwrap();
+    restored
+        .core
+        .import_backup(&backup, "a test backup passphrase")
+        .unwrap();
+    assert_eq!(
+        restored.storage.outbox().unwrap()[0].expires_at_ms,
+        Some(deadline)
+    );
+    restored.core.tick();
+    assert_eq!(status(&restored, &id), DeliveryState::Failed);
+    assert!(restored.storage.outbox().unwrap().is_empty());
 }
 
 #[test]

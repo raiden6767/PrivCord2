@@ -39,7 +39,7 @@ The [master PRD](docs/MASTER_PRD_000-003.md) brings the three workstreams into o
 | Work | Status |
 |---|---|
 | **Messaging interoperability** · PRD 001 | The shared engine defines a protocol adapter boundary and protocol-specific identities. The BitChat public receiver pins peer keys for the session and discards duplicate packets. Live BitChat and external Nostr messaging adapters are pending. [PRD](docs/INTEROPERABILITY_PRD.md) · [Implementation and audit](docs/INTEROPERABILITY.md) |
-| **Adaptive delivery** · PRD 002 | The integration candidate combines Offline Only, Battery Saver, recovery of queued messages after an authenticated route change, and bounded outbox admission. Saved offline policy also pauses server discovery. [Offline transport](https://github.com/raiden6767/PrivCord2/pull/12) · [Delivery recovery](https://github.com/raiden6767/PrivCord2/pull/13) · [Outbox capacity](https://github.com/raiden6767/PrivCord2/pull/14) · [Battery Saver](https://github.com/raiden6767/PrivCord2/pull/15) |
+| **Adaptive delivery** · PRD 002 | Offline Only and Battery Saver are on `main`. Queued work can recover after an authenticated route change. The outbox has a per-recipient entry limit and a seven-day retry window for newly queued direct texts. Saved offline policy also pauses server discovery. [Adaptive communication](docs/ADAPTIVE_COMMUNICATION.md) · [Outbox capacity](docs/OUTBOX_CAPACITY.md) |
 | **Distributed networking** · PRD 003 | Signed capabilities, pinned HTTPS bootstrap links, independent discovery and controlled relay failover are on `main`. Private relays enforce membership and sign their network ID. The app Private Network profile, public bootstrap discovery and physical-device validation are still open. [PRD](docs/DISTRIBUTED_NETWORK_PRD.md) · [Implementation and test results](docs/DISTRIBUTED_NETWORK.md) |
 
 ## What you can do
@@ -245,7 +245,7 @@ Shared protocol test vectors live in `docs/*-vectors.json`. CI checks interopera
 | **Finding each other** | Sealed (encrypted and signed) connection setup delivered through signaling: Nostr relays or your own relay, or through a mutual friend. Optional store-and-forward for offline friends. |
 | **Groups** | A signed event log every member holds and folds the same way. Members can add members (up to 10); an added member's card is the introduction, so everyone connects automatically. Messages go to each member over that member's own link. |
 | **Files, channels, mesh** | 2 GB files (50 MB in groups) in 12 KiB chunks over direct links, sent in windows and resumed after a cut-off. Public channels keyed by name. A Bluetooth mesh that floods sealed blobs for up to 7 hops (Android). |
-| **Storage** | Local SQLite (schema v3) with message text encrypted at rest on desktop. An outbox keeps unsent messages per recipient and resends when the link opens. |
+| **Storage** | Local SQLite (schema v6) with message text encrypted at rest on desktop. An outbox keeps unsent messages per recipient and resends when the link opens. |
 
 ### Data flow for one message
 

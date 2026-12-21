@@ -154,6 +154,14 @@ impl Core {
         if !pending.is_empty() {
             o.insert("recipients".into(), Value::Object(pending));
         }
+        if let Some(deadline) = self
+            .outbox
+            .iter()
+            .find(|entry| &entry.message_id == id)
+            .and_then(|entry| entry.expires_at_ms)
+        {
+            o.insert("deliveryExpiresAt".into(), json!(deadline));
+        }
         Ok(Value::Object(o))
     }
 

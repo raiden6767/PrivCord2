@@ -110,6 +110,15 @@ pub struct OutboxEntry {
     pub recipient: UserId,
     pub attempts: u32,
     pub next_try_ms: i64,
+    /// A wall-clock deadline for automatic delivery. Legacy entries can be undated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at_ms: Option<i64>,
+}
+
+impl OutboxEntry {
+    pub fn expired(&self, now: i64) -> bool {
+        self.expires_at_ms.is_some_and(|deadline| now >= deadline)
+    }
 }
 
 /// One person's reaction to one message (one emoji each).

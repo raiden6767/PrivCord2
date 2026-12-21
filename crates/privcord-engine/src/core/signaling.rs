@@ -830,7 +830,8 @@ impl Core {
             .outbox
             .iter()
             .filter(|o| {
-                !self.person_ready(&o.recipient)
+                !o.expired(now)
+                    && !self.person_ready(&o.recipient)
                     && self
                         .sealed
                         .meshed
@@ -1009,7 +1010,8 @@ impl Core {
             .outbox
             .iter()
             .filter(|o| {
-                !self.person_ready(&o.recipient)
+                !o.expired(now)
+                    && !self.person_ready(&o.recipient)
                     && match self
                         .sealed
                         .relayed
@@ -1033,6 +1035,13 @@ impl Core {
             if row.message.kind != MessageKind::Text || row.message.sender_id != uid {
                 continue;
             }
+            let ttl = entry.expires_at_ms.map_or(RELAY_TTL_SEC, |deadline| {
+                let seconds = deadline.saturating_sub(now) / 1_000;
+                u32::try_from(seconds.clamp(0, i64::from(RELAY_TTL_SEC))).unwrap_or_default()
+            });
+            if ttl == 0 {
+                continue;
+            }
             let mut payload = json!({ "t": "msg", "id": row.message.message_id, "text": row.message.text, "at": row.message.client_created_at });
             if let (ConversationId::Group(g), Some(o)) =
                 (&row.conversation, payload.as_object_mut())
@@ -1049,9 +1058,7 @@ impl Core {
             // A copy for each of their devices: the first receipt from any of them counts.
             let mut put = false;
             for addr in self.addresses_of(&entry.recipient) {
-                put |= self
-                    .put_sealed(&addr, &payload, PutKind::Msg, RELAY_TTL_SEC)
-                    .is_ok();
+                put |= self.put_sealed(&addr, &payload, PutKind::Msg, ttl).is_ok();
             }
             self.diag(
                 "relay",

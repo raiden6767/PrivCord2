@@ -143,6 +143,8 @@ const LINK_HANDSHAKE_MS: i64 = 20_000;
 pub const RETRY_AFTER_MS: i64 = 20_000;
 /// Maximum pending recipient deliveries admitted by new sends on this device.
 pub const MAX_OUTBOX_ENTRIES: usize = 4_096;
+/// Automatic retries for a new direct text use one durable seven-day window.
+pub const DIRECT_TEXT_DELIVERY_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const MAX_TEXT_RETRY_AFTER_MS: i64 = 120_000;
 
 /// Space repeated retries without consuming session entropy.
@@ -1969,6 +1971,7 @@ impl Core {
             recipient: peer.clone(),
             attempts: 0,
             next_try_ms: now,
+            expires_at_ms: Some(now.saturating_add(DIRECT_TEXT_DELIVERY_WINDOW_MS)),
         });
         if let Some(entry) = &recipient {
             ops.push(StorageOp::PutOutbox(entry.clone()));
@@ -2042,7 +2045,7 @@ impl Core {
         let due: Vec<OutboxEntry> = self
             .outbox
             .iter()
-            .filter(|o| o.recipient == who && o.next_try_ms <= now)
+            .filter(|o| o.recipient == who && o.next_try_ms <= now && !o.expired(now))
             .cloned()
             .collect();
         if !due.is_empty() && !self.record_before_delivery() {
@@ -2244,7 +2247,7 @@ impl Core {
     fn queued_dial_people(&self, now: i64) -> BTreeSet<UserId> {
         self.outbox
             .iter()
-            .filter(|row| row.next_try_ms <= now)
+            .filter(|row| row.next_try_ms <= now && !row.expired(now))
             .filter(|row| {
                 self.messages.meta(&row.message_id).is_some_and(|message| {
                     message.kind != MessageKind::File || !self.file_blocked(&row.message_id)
@@ -2274,6 +2277,58 @@ impl Core {
         }
     }
 
+    fn expire_direct_text_deliveries(&mut self, now: i64) {
+        let expired: BTreeSet<_> = self
+            .outbox
+            .iter()
+            .filter(|entry| entry.expired(now))
+            .map(|entry| (entry.message_id.clone(), entry.recipient.clone()))
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        let mut ops: Vec<_> = expired
+            .iter()
+            .map(|(id, recipient)| StorageOp::RemoveOutbox {
+                message_id: id.clone(),
+                recipient: recipient.clone(),
+            })
+            .collect();
+        let failed: BTreeSet<_> = expired
+            .iter()
+            .filter(|(id, _)| {
+                self.messages.meta(id).is_some_and(|row| {
+                    row.kind == MessageKind::Text
+                        && matches!(row.conversation, ConversationId::Direct(_))
+                        && matches!(
+                            row.delivery_state,
+                            DeliveryState::Queued | DeliveryState::Sent
+                        )
+                })
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        ops.extend(failed.iter().map(|id| StorageOp::SetDelivery {
+            id: id.clone(),
+            state: DeliveryState::Failed,
+            read_at: None,
+        }));
+        if self.ports.storage.apply(&ops).is_err() {
+            return;
+        }
+        self.outbox.retain(|entry| {
+            !expired.contains(&(entry.message_id.clone(), entry.recipient.clone()))
+        });
+        for id in failed {
+            self.sealed.reset_message_retry(&id);
+            self.messages.set_delivery(&id, DeliveryState::Failed, None);
+            self.hub.publish(EngineEvent::MessageStatusChanged {
+                message_id: id,
+                status: DeliveryState::Failed,
+            });
+        }
+    }
+
     /// Time passes: ping live links, drop silent ones, ask adapters to dial what is due, resend what was never
     /// acknowledged, and keep invites moving.
     pub fn tick(&mut self) {
@@ -2281,6 +2336,7 @@ impl Core {
             return;
         }
         let now = self.now();
+        self.expire_direct_text_deliveries(now);
         // A wall-clock correction must not strand timers in the future. Keep
         // offer ordering separate: the remote side remembers our last stamp.
         if let Some(previous) = self
@@ -2891,6 +2947,7 @@ impl Core {
                 recipient: r.clone(),
                 attempts: 0,
                 next_try_ms: now,
+                expires_at_ms: None,
             })
             .collect();
         let mut ops = vec![StorageOp::InsertMessage(row.clone())];
@@ -2986,6 +3043,9 @@ impl Core {
             .count();
         self.require_outbox_room(additional)?;
         let now = self.now();
+        let expires_at_ms = (row.kind == MessageKind::Text
+            && matches!(row.conversation, ConversationId::Direct(_)))
+        .then(|| now.saturating_add(DIRECT_TEXT_DELIVERY_WINDOW_MS));
         let entries: Vec<OutboxEntry> = recipients
             .iter()
             .map(|r| OutboxEntry {
@@ -2993,6 +3053,7 @@ impl Core {
                 recipient: r.clone(),
                 attempts: 0,
                 next_try_ms: now,
+                expires_at_ms,
             })
             .collect();
         // Nobody else left in the group: nothing will acknowledge it, so it must not go back to "waiting to send".
@@ -3231,6 +3292,7 @@ impl Core {
                 recipient: r.clone(),
                 attempts: 0,
                 next_try_ms: now,
+                expires_at_ms: None,
             })
             .collect();
         let mut ops = vec![

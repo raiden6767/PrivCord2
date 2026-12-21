@@ -257,6 +257,12 @@ pub fn import(
             message.kind = MessageKind::Text;
             message.text = format!("Attachment unavailable: {}", message.text);
         }
+        let expires_at_ms = match &conversation {
+            ConversationId::Direct(_) if message.kind == MessageKind::Text => {
+                m.delivery_expires_at_ms
+            }
+            _ => None,
+        };
         ops.push(StorageOp::InsertMessage(StoredMessage {
             conversation,
             message: message.clone(),
@@ -297,6 +303,7 @@ pub fn import(
                         recipient,
                         attempts: *attempts,
                         next_try_ms: now_ms,
+                        expires_at_ms,
                     }));
                     report.outbox += 1;
                 }

@@ -1,4 +1,12 @@
 {
+  "direct-text-expiry": [
+    {
+      "title": "Direct texts stop retrying after seven days",
+      "areas": ["android", "windows", "linux"],
+      "changed": "A newly queued direct text that goes unacknowledged for seven days stops retrying and stays in chat history with a failed-delivery status.",
+      "why": "The outbox can free its slot while you decide whether to retry the message."
+    }
+  ],
   "outgoing-attachment-quota": [
     {
       "title": "Outgoing attachments respect local storage limits",

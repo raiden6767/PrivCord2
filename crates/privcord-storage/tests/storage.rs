@@ -42,6 +42,7 @@ fn outbox(id: &str) -> OutboxEntry {
         recipient: uid("bob"),
         attempts: 0,
         next_try_ms: 5,
+        expires_at_ms: Some(100),
     }
 }
 
@@ -339,6 +340,7 @@ fn a_version_1_database_with_real_content_upgrades_to_the_current_schema_losing_
         "quoted"
     );
     assert_eq!(db.outbox().unwrap()[0].attempts, 3);
+    assert_eq!(db.outbox().unwrap()[0].expires_at_ms, None);
     assert_eq!(db.kv("device_id").unwrap().unwrap(), b"ab");
     assert_eq!(db.contacts().unwrap()[0].name.as_deref(), Some("Bob"));
     // And the new table works: a file can be attached to an old message and goes when the message does.
