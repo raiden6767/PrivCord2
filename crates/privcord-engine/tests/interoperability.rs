@@ -1,19 +1,22 @@
 #![allow(clippy::unwrap_used)]
 
 use std::{
-    collections::HashSet,
+    collections::{HashSet, VecDeque},
     sync::{
         atomic::{AtomicUsize, Ordering::Relaxed},
-        Arc,
+        Arc, Mutex,
     },
 };
 
+use privcord_crypto::bitchat::PublicSender;
 use privcord_domain::interoperability::{
     Capability, Content, Destination, Encryption, InteroperableMessage, Protocol,
     ProtocolConversation, ProtocolIdentity,
 };
 use privcord_domain::{ConversationId, MessageId};
+use privcord_engine::interoperability::bitchat::{BitChatAdapter, PublicTransport, PUBLIC_ROOM};
 use privcord_engine::interoperability::{Adapter, AdapterError, AdapterState, ProtocolManager};
+use privcord_ports::testing::FakeClock;
 
 #[derive(Default)]
 struct Calls {
@@ -159,6 +162,126 @@ fn public_send_requires_explicit_protection_and_never_falls_back() {
     drop(manager);
     assert_eq!(mesh.stops.load(Relaxed), 1);
     assert_eq!(nostr.stops.load(Relaxed), 1);
+}
+
+type WireQueue = Arc<Mutex<VecDeque<Vec<u8>>>>;
+
+struct Radio {
+    inbox: WireQueue,
+    remote: WireQueue,
+    online: bool,
+}
+
+impl PublicTransport for Radio {
+    fn start(&mut self) -> Result<(), AdapterError> {
+        self.online = true;
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.online = false;
+        self.inbox.lock().unwrap().clear();
+    }
+
+    fn online(&self) -> bool {
+        self.online
+    }
+
+    fn broadcast(&mut self, wire: &[u8]) -> Result<(), AdapterError> {
+        assert!(self.online);
+        let mut remote = self.remote.lock().unwrap();
+        remote.push_back(wire.to_vec());
+        // A relayed copy can change the hop limit without changing the signed packet.
+        let mut relayed = wire.to_vec();
+        *relayed.get_mut(2).unwrap() = 3;
+        remote.push_back(relayed);
+        Ok(())
+    }
+
+    fn try_receive(&mut self) -> Result<Option<Vec<u8>>, AdapterError> {
+        Ok(self.inbox.lock().unwrap().pop_front())
+    }
+}
+
+#[test]
+fn bit_chat_adapter_exchanges_public_text_within_its_own_namespace() {
+    let inbox_a = WireQueue::default();
+    let inbox_b = WireQueue::default();
+    let clock = FakeClock::at(1_700_000_000_000);
+    let protocol = Protocol::BitChatMesh;
+    let room = Destination::PublicRoom {
+        protocol,
+        address: PUBLIC_ROOM.into(),
+    };
+    let mut a = ProtocolManager::default();
+    let mut b = ProtocolManager::default();
+    for (manager, name, key, inbox, remote) in [
+        (&mut a, "Alice", 1u8, inbox_a.clone(), inbox_b.clone()),
+        (&mut b, "Bob", 2u8, inbox_b.clone(), inbox_a.clone()),
+    ] {
+        let sender = PublicSender::new(name.into(), [key; 32], &[key + 10; 32]).unwrap();
+        manager
+            .register(Box::new(BitChatAdapter::new(
+                Box::new(Radio {
+                    inbox,
+                    remote,
+                    online: false,
+                }),
+                clock.clone(),
+                sender,
+            )))
+            .unwrap();
+    }
+    assert_eq!(
+        a.send_text(&room, "before opt-in", Encryption::Public),
+        Err(AdapterError::Disabled)
+    );
+    a.set_enabled(protocol, true).unwrap();
+    b.set_enabled(protocol, true).unwrap();
+    assert_eq!(
+        a.send_text(&room, "private", Encryption::EndToEnd),
+        Err(AdapterError::ProtectionUnavailable)
+    );
+    let wrong_room = Destination::PublicRoom {
+        protocol,
+        address: "elsewhere".into(),
+    };
+    assert_eq!(
+        a.send_text(&wrong_room, "wrong room", Encryption::Public),
+        Err(AdapterError::Unsupported)
+    );
+    assert!(inbox_b.lock().unwrap().is_empty());
+    a.send_text(&room, "hello", Encryption::Public).unwrap();
+    a.send_text(&room, "hello", Encryption::Public).unwrap();
+    let received = b.receive(protocol).unwrap();
+    assert_eq!(received.len(), 2);
+    let first = received.first().unwrap();
+    assert_ne!(first.id, received.last().unwrap().id);
+    assert_eq!(
+        b.discover(protocol).unwrap().as_slice(),
+        std::slice::from_ref(&first.sender)
+    );
+    for message in received {
+        assert_eq!(message.content, Content::Text("hello".into()));
+        assert_eq!(message.destination, room);
+        assert_eq!(message.sender.protocol, protocol);
+        assert_eq!(message.conversation.protocol, protocol);
+        assert_eq!(message.encryption, Some(Encryption::Public));
+        assert_eq!(
+            message.transport,
+            Some(privcord_domain::interoperability::Transport::Bluetooth)
+        );
+        assert!(message.delivery.is_none());
+    }
+    b.send_text(&room, "reply", Encryption::Public).unwrap();
+    let received = a.receive(protocol).unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(
+        received.first().unwrap().content,
+        Content::Text("reply".into())
+    );
+    b.set_enabled(protocol, false).unwrap();
+    assert_eq!(b.receive(protocol), Err(AdapterError::Disabled));
 }
 
 #[test]

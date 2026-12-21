@@ -208,7 +208,12 @@ fn public_text<'a>(
 #[derive(Debug, PartialEq, Eq)]
 pub enum PublicEvent<'a> {
     Announcement(PublicPeer),
-    Text { sender: [u8; 8], text: &'a str },
+    Text {
+        sender: [u8; 8],
+        text: &'a str,
+        timestamp_ms: u64,
+        id: [u8; 32],
+    },
 }
 
 /// Bounded receive state for one BitChat session, separate from native contacts and queues.
@@ -230,6 +235,10 @@ impl std::fmt::Debug for PublicReceiver {
 }
 
 impl PublicReceiver {
+    pub fn peers(&self) -> impl Iterator<Item = &PublicPeer> {
+        self.peers.values().map(|(peer, _)| peer)
+    }
+
     pub fn receive<'a>(&mut self, bytes: &'a [u8], now_ms: u64) -> Option<PublicEvent<'a>> {
         // A wall-clock rollback must not make previously expired packets eligible again.
         self.latest_clock = self.latest_clock.max(now_ms);
@@ -269,7 +278,47 @@ impl PublicReceiver {
         Some(PublicEvent::Text {
             sender: packet.sender,
             text,
+            timestamp_ms: packet.timestamp,
+            id: Sha256::digest(signature).into(),
         })
+    }
+}
+
+/// An external signing identity supplied by the host's BitChat-specific key store.
+pub struct PublicSender {
+    nickname: String,
+    noise_public_key: [u8; 32],
+    signer: Ed25519KeyPair,
+}
+
+impl std::fmt::Debug for PublicSender {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PublicSender(..)")
+    }
+}
+
+impl PublicSender {
+    pub fn new(nickname: String, noise_public_key: [u8; 32], seed: &[u8; 32]) -> Option<Self> {
+        if nickname.is_empty() || nickname.len() > usize::from(u8::MAX) {
+            return None;
+        }
+        Some(Self {
+            nickname,
+            noise_public_key,
+            signer: Ed25519KeyPair::from_seed_unchecked(seed).ok()?,
+        })
+    }
+
+    pub fn id(&self) -> [u8; 8] {
+        peer_id(&self.noise_public_key)
+    }
+
+    pub fn announce(&self, now_ms: u64) -> Option<Vec<u8>> {
+        encode_announcement(&self.nickname, &self.noise_public_key, &self.signer, now_ms)
+    }
+
+    pub fn text(&self, text: &str, now_ms: u64) -> Option<Vec<u8>> {
+        encode_public_text(text, &self.noise_public_key, &self.signer, now_ms)
     }
 }
 
@@ -370,13 +419,11 @@ mod tests {
         assert!(r.receive(&announce, NOW).is_none());
         let changed_key = encode_announcement("Alice", &NOISE, &alternate, NOW + 1).unwrap();
         assert!(r.receive(&changed_key, NOW + 1).is_none());
-        assert_eq!(
+        assert!(matches!(
             r.receive(&message, NOW + 1),
-            Some(PublicEvent::Text {
-                sender: peer_id(&NOISE),
-                text: "hello"
-            })
-        );
+            Some(PublicEvent::Text { sender, text: "hello", timestamp_ms: NOW, .. })
+                if sender == peer_id(&NOISE)
+        ));
         message[2] = 3;
         assert!(r.receive(&message, NOW + 1).is_none());
         assert!(r.receive(&message, NOW + MAX_CLOCK_SKEW_MS + 1).is_none());

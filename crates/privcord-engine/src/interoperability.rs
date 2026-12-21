@@ -1,5 +1,7 @@
 //! Lifecycle and routing for opt-in protocol adapters. The native engine keeps its own runtime.
 
+pub mod bitchat;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 

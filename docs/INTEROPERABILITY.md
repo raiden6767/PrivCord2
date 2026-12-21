@@ -47,7 +47,7 @@ Android v2.2.0 and the reviewed main commit differ in packet validation, payload
 
 `privcord_domain::interoperability` defines protocol-scoped identities and a normalized message envelope. The envelope represents unavailable delivery, security, transport and timestamps explicitly. `privcord_engine::interoperability::ProtocolManager` owns external adapter lifecycle and routes an operation to the selected protocol. Registration starts disabled. Sending plaintext to a public room requires the caller to select public protection. Sending to a peer requires end-to-end encryption and current private-text support. Accepted sends carry no implicit receipt.
 
-The adapter tests register test implementations to exercise the engine boundary. Production startup still uses the existing native engine. Concrete adapters, platform key persistence, adapter UI, packet fixtures and hardware exchange remain implementation work.
+The BitChat public adapter registers with this manager and receives an external signing identity and a BLE transport from its host. It publishes signed announcements and public text and delivers verified packets as BitChat messages in the nearby room. The platform owns GATT discovery, framing and key persistence. Production startup still uses the native engine. The external Nostr adapter, adapter UI and hardware exchange remain implementation work.
 
 ## Signed BitChat public wire profile
 
@@ -56,3 +56,5 @@ The Rust implementation reads signed, uncompressed BitChat v1 and v2 public anno
 An announcement binds the wire peer ID and advertised signing key to the message signature. A verified announcement authenticates the packet and leaves personal identity verification to the user. Text must verify against the selected peer's signing key. The codec checks packet length, padding, UTF-8, and a ten-minute timestamp window. Recipient-specific, fragmented, compressed, and routed packets are outside this profile.
 
 The receive session pins up to 256 announced peer keys and tracks up to 4,096 recent verified text signatures. Duplicate copies with different relay TTLs are discarded, and a new signing key cannot silently replace a pinned one within the session. Receive state is local to the session. GATT transport, persistent external identity storage, app registration, and an exchange with unmodified BitChat on physical devices remain release gates.
+
+The integration test runs two opt-in BitChat adapters over an in-memory packet link. It covers bidirectional public text with the real signatures, duplicate suppression, two distinct sends within one millisecond, protocol scope and rejection of an unsupported protection mode. Physical BLE and official-client exchange still require device tests.
