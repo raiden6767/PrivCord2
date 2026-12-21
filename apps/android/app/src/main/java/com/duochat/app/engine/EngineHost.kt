@@ -99,7 +99,7 @@ object EngineHost {
     }
 
     private fun allowsBackgroundChecks(app: Application): Boolean = SettingsRepository(app).settings.value.let {
-        it.keepRunning || it.periodicDelivery || it.pushDelivery
+        it.keepRunning || it.periodicDelivery || it.pushWakeEnabled
     }
 
     suspend fun reply(app: Application, conversation: String, text: String) = withContext(Dispatchers.Main.immediate) {

@@ -187,7 +187,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun startEngine() {
         stopEngine()
         val delivery = settingsRepository.settings.value
-        if (!EngineHost.screenStarted && !(delivery.keepRunning || delivery.periodicDelivery || delivery.pushDelivery)) return
+        if (!EngineHost.screenStarted && !(delivery.keepRunning || delivery.periodicDelivery || delivery.pushWakeEnabled)) return
         // The same starter the background service uses, so either can bring the engine up.
         val created = EngineHost.ensureStarted(getApplication())
         if (visible) created.setVisible(true)
@@ -260,7 +260,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
         DuoNotifications.reconcilePrivacy(app, before, after)
         if (after.keepRunning != before.keepRunning || after.periodicDelivery != before.periodicDelivery ||
-            after.pushDelivery != before.pushDelivery || after.notificationsEnabled != before.notificationsEnabled) {
+            after.pushWakeEnabled != before.pushWakeEnabled || after.notificationsEnabled != before.notificationsEnabled) {
             BackgroundCheck.reconcile(app)
             EngineHost.stopIfIdle(app)
         }

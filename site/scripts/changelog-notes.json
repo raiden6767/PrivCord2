@@ -1,4 +1,12 @@
 {
+  "push-wake-transport-policy": [
+    {
+      "title": "Android pauses push wake in offline modes",
+      "areas": ["android"],
+      "changed": "The app pauses UnifiedPush registration, wake handling and relay configuration export when the current transport policy disables public routes.",
+      "why": "A saved push preference should not start a background relay check while the app is offline."
+    }
+  ],
   "update-transport-policy": [
     {
       "title": "Offline modes pause in-app updates",

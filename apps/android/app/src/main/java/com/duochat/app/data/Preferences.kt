@@ -56,7 +56,10 @@ data class AppSettings(
     val network: NetworkConfig = NetworkConfig(),
     /** PrivCord servers added with "Use my server" (address and token; what they offer is asked for again at each start). */
     val servers: List<SavedServer> = emptyList(),
-)
+) {
+    val allowsPushWake: Boolean get() = network.transportMode.allowsInternet && !network.torMode
+    val pushWakeEnabled: Boolean get() = pushDelivery && allowsPushWake
+}
 
 val ACCENTS: List<Pair<String, String>> = listOf(
     "Signal" to "#FFE500",
