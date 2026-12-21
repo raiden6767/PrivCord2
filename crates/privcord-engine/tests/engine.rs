@@ -592,7 +592,10 @@ fn native_backup_keeps_a_direct_text_delivery_deadline() {
 #[test]
 fn native_backup_keeps_group_text_delivery_deadlines() {
     let (mut a, _, _, bu) = pair();
-    let group = a.core.create_group("Trip", &[bu.clone()]).unwrap();
+    let group = a
+        .core
+        .create_group("Trip", std::slice::from_ref(&bu))
+        .unwrap();
     let id = a
         .core
         .send_group_message(&group, "group reminder", None)
