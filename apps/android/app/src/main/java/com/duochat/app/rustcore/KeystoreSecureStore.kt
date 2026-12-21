@@ -72,6 +72,13 @@ class KeystoreSecureStore(context: Context, private val slot: String) : SecureSt
         prefs.edit().putString("identity", Base64.encodeToString(out, Base64.NO_WRAP)).commit()
     }.getOrDefault(false)
 
+    internal fun hasSavedIdentity(): Boolean = prefs.contains("identity")
+
+    internal fun eraseIdentityKey(): Boolean = runCatching {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias)
+        prefs.edit().remove("identity").commit()
+    }.getOrDefault(false)
+
     override fun deleteIdentity() {
         prefs.edit().remove("identity").commit()
         runCatching { KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(alias) }

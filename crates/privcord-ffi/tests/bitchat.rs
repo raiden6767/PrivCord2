@@ -22,6 +22,30 @@ fn session_refuses_an_invalid_separate_identity() {
 }
 
 #[test]
+fn reopening_with_the_same_sealed_material_preserves_the_public_peer_id() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let peer_id = |key| {
+        let session = BitChatSession::open("Alice".into(), Arc::new(Keys(key))).unwrap();
+        session.set_enabled(true).unwrap();
+        session.poll_public_messages().unwrap();
+        let packets = session.drain_packets();
+        let now = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        privcord_crypto::bitchat::verify_announcement(packets.first().unwrap(), now)
+            .unwrap()
+            .id()
+    };
+    assert_eq!(peer_id(1), peer_id(1));
+    assert_ne!(peer_id(1), peer_id(2));
+}
+
+#[test]
 fn public_sessions_exchange_only_verified_packets_and_clear_on_disable() {
     let a = BitChatSession::open("Alice".into(), Arc::new(Keys(1))).unwrap();
     let b = BitChatSession::open("Bob".into(), Arc::new(Keys(2))).unwrap();

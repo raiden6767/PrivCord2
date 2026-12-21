@@ -2290,7 +2290,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_privcord_ffi_checksum_method_transportcallbacks_signal_put() and 0xFFFF) != 37387) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if ((lib.uniffi_privcord_ffi_checksum_method_bitchatkeycallbacks_load_bitchat_identity() and 0xFFFF) != 16517) {
+    if ((lib.uniffi_privcord_ffi_checksum_method_bitchatkeycallbacks_load_bitchat_identity() and 0xFFFF) != 44135) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_drain_packets() and 0xFFFF) != 54663) {
@@ -2852,7 +2852,7 @@ public object FfiConverterByteArray: FfiConverterRustBuffer<ByteArray> {
 public interface BitChatKeyCallbacks {
     
     /**
-     * Returns 64 bytes: the 32-byte X25519 public key followed by the 32-byte Ed25519 seed.
+     * Returns 64 bytes: the 32-byte X25519 private key followed by the 32-byte Ed25519 seed.
      */
     fun `loadBitchatIdentity`(): kotlin.ByteArray?
     
@@ -2970,7 +2970,7 @@ open class BitChatKeyCallbacksImpl: Disposable, AutoCloseable, BitChatKeyCallbac
 
     
     /**
-     * Returns 64 bytes: the 32-byte X25519 public key followed by the 32-byte Ed25519 seed.
+     * Returns 64 bytes: the 32-byte X25519 private key followed by the 32-byte Ed25519 seed.
      */override fun `loadBitchatIdentity`(): kotlin.ByteArray? {
             return FfiConverterOptionalByteArray.lift(
     callWithHandle {

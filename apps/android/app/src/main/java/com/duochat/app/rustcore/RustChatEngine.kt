@@ -1986,6 +1986,9 @@ class RustChatEngine(
         }
         // Nothing is left to check for: the periodic check stays off until the app is opened again.
         com.duochat.app.notifications.BackgroundCheck.cancel(app)
+        check(withContext(Dispatchers.IO) { BitChatKeyStore.erase(app) }) {
+            "Could not erase the BitChat identity. Try again."
+        }
         secure.deleteIdentity()
         // The database (erased in place above) and its Keystore key go too. It must be closed first, so this engine
         // stops here and waits for the close; the caller starts a fresh one. (A delayed delete on the engine's scope was

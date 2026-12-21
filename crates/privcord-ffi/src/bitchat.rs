@@ -17,7 +17,7 @@ const MAX_PACKETS: usize = 64;
 /// Supplies an identity from the host's separate BitChat key store.
 #[uniffi::export(with_foreign)]
 pub trait BitChatKeyCallbacks: Send + Sync {
-    /// Returns 64 bytes: the 32-byte X25519 public key followed by the 32-byte Ed25519 seed.
+    /// Returns 64 bytes: the 32-byte X25519 private key followed by the 32-byte Ed25519 seed.
     fn load_bitchat_identity(&self) -> Option<Vec<u8>>;
 }
 
@@ -112,10 +112,11 @@ impl BitChatSession {
             .split_first_chunk::<32>()
             .ok_or(FfiError::SecureStorage)?;
         let seed = seed.try_into().map_err(|_| FfiError::SecureStorage)?;
-        if noise == &[0; 32] {
+        if noise == &[0; 32] || seed == &[0; 32] {
             return Err(FfiError::SecureStorage);
         }
-        let sender = PublicSender::new(nickname, *noise, seed).ok_or(FfiError::InvalidArgument)?;
+        let sender =
+            PublicSender::from_secrets(nickname, noise, seed).ok_or(FfiError::InvalidArgument)?;
         let packets = Arc::new(Mutex::new(Packets::default()));
         let mut manager = ProtocolManager::default();
         manager

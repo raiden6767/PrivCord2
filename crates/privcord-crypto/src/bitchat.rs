@@ -299,6 +299,19 @@ impl std::fmt::Debug for PublicSender {
 }
 
 impl PublicSender {
+    pub fn from_secrets(
+        nickname: String,
+        noise_secret: &[u8; 32],
+        signing_seed: &[u8; 32],
+    ) -> Option<Self> {
+        if noise_secret == &[0; 32] || signing_seed == &[0; 32] {
+            return None;
+        }
+        let secret = x25519_dalek::StaticSecret::from(*noise_secret);
+        let public = x25519_dalek::PublicKey::from(&secret).to_bytes();
+        Self::new(nickname, public, signing_seed)
+    }
+
     pub fn new(nickname: String, noise_public_key: [u8; 32], seed: &[u8; 32]) -> Option<Self> {
         if nickname.is_empty() || nickname.len() > usize::from(u8::MAX) {
             return None;
