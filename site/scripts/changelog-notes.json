@@ -1,4 +1,12 @@
 {
+  "update-transport-policy": [
+    {
+      "title": "Offline modes pause in-app updates",
+      "areas": ["android", "windows"],
+      "changed": "PrivCord checks the current connection settings before looking for or downloading an update.",
+      "why": "Update checks contact GitHub directly. Bluetooth Only and Offline Only now pause those requests."
+    }
+  ],
   "cancel-queued-send": [
     {
       "title": "Cancel a queued direct text",

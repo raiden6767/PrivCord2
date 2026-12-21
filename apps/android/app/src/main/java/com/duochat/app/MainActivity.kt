@@ -251,20 +251,21 @@ private fun RootScreen(viewModel: AppViewModel) {
     // is on; "Later" snoozes it for 3 days.
     var update by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.duochat.app.data.UpdateInfo?>(null) }
     val resumes = com.duochat.app.UpdateSignal.resumes.value
-    LaunchedEffect(settings.updateChecks, settings.network.forceRelay, settings.network.torMode, resumes) {
+    val updatesAllowed = com.duochat.app.data.AppUpdate.mayCheck(settings.network)
+    LaunchedEffect(settings.updateChecks, updatesAllowed, resumes) {
         val now = System.currentTimeMillis()
-        if (update == null && settings.updateChecks && com.duochat.app.data.AppUpdate.mayCheck(settings.network) &&
+        if (update == null && settings.updateChecks && updatesAllowed &&
             com.duochat.app.data.AppUpdate.dueForCheck(com.duochat.app.UpdateSignal.lastCheck, now)
         ) {
             // Only a finished look counts: a failed one (no network yet) or one cut short is tried again at the next resume.
-            com.duochat.app.AppUpdater.latest().onSuccess {
+            com.duochat.app.AppUpdater.latest(context).onSuccess {
                 com.duochat.app.UpdateSignal.lastCheck = now
                 // "Later" puts off the build that was shown, not every build after it: a newer one is offered at once.
                 if (it != null && com.duochat.app.data.AppUpdate.shouldOffer(it, settings.updateSnoozedUntil, settings.updateSnoozedFor, now)) update = it
             }
         }
     }
-    update?.let { info ->
+    update?.takeIf { updatesAllowed }?.let { info ->
         com.duochat.app.ui.UpdateDialog(info) {
             update = null
             viewModel.updateSettings {

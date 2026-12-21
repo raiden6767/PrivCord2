@@ -44,6 +44,14 @@ class AppUpdateTest {
     }
 
     @Test
+    fun `public updates stay paused in local only and private network modes`() {
+        for (mode in listOf(TransportMode.BLUETOOTH_ONLY, TransportMode.OFFLINE_ONLY, TransportMode.PRIVATE_NETWORK)) {
+            assertFalse(AppUpdate.mayCheck(NetworkConfig(transportMode = mode)))
+        }
+        assertTrue(AppUpdate.mayCheck(NetworkConfig(transportMode = TransportMode.INTERNET_ONLY)))
+    }
+
+    @Test
     fun `the automatic check repeats at most every six hours`() {
         val t = 100_000_000L
         assertTrue(AppUpdate.dueForCheck(0L, t))

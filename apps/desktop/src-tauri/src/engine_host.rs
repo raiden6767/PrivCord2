@@ -147,6 +147,7 @@ fn saved_network_path(app: &AppHandle) -> Option<std::path::PathBuf> {
 fn apply_network(app: &AppHandle, saved: &Value) {
     let network = saved.get("network").and_then(Value::as_str).unwrap_or("");
     let config = NetworkConfig::parse(Some(network));
+    crate::updater::apply_network_policy(&config);
     let tor = crate::tor_active();
     native(app).configure(network, tor.then(|| crate::TOR_PROXY.to_owned()));
     if let Some(host) = host_of(app) {

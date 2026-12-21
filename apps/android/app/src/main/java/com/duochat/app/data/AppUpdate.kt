@@ -32,6 +32,6 @@ object AppUpdate {
     const val RECHECK_MS = 6 * 60 * 60 * 1000L
     fun dueForCheck(lastCheckAt: Long, now: Long) = now - lastCheckAt >= RECHECK_MS
 
-    /** A check contacts GitHub directly, so it is never made while Hide my IP or Tor mode is on. */
-    fun mayCheck(network: NetworkConfig) = !network.forceRelay && !network.torMode
+    /** Checks and downloads contact GitHub directly. */
+    fun mayCheck(network: NetworkConfig) = network.transportMode.allowsInternet && !network.forceRelay && !network.torMode
 }
