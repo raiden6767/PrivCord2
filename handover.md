@@ -11,7 +11,8 @@
 
 - `d232107` includes the unprovisioned Private Network transport policy, Android and Windows update guards, and Android push-wake isolation. Android tests, emulator launch, Windows installer, desktop tests, and fuzzing passed. The Linux audit identified a dependency advisory. [CI](https://github.com/raiden6767/PrivCord2/actions/runs/50774742474)
 - `88220dd` upgrades BitChat's X25519 dependency and updates the fuzz lockfile. All three lockfile audits found zero vulnerabilities. Local precheck, all-feature workspace Clippy, and BitChat key and packet tests passed. This revision also passed the Android unit, APK, and emulator checks. [CI](https://github.com/raiden6767/PrivCord2/actions/runs/50806580826)
-- `6edd051` gives newly queued group texts a seven-day deadline, with durable per-member receipts and native backup restoration. It retains the message and expires unacknowledged delivery. Start the next delivery slice in [`cancel_queued_send`](crates/privcord-engine/src/core/social.rs) and test that a group cancellation is atomic and respects attempts and partial delivery.
+- `6edd051` gives newly queued group texts a seven-day deadline, with durable per-member receipts and native backup restoration. This revision passed the Android unit, APK and emulator checks and the hosted desktop end-to-end suite. [CI](https://github.com/raiden6767/PrivCord2/actions/runs/50808308093)
+- `fdef628` enables queued group-text cancellation on Android and desktop. Storage schema 7 records whether dispatch has begun. Direct, relay and group forwarding paths close cancellation before handing off the payload. This change covers atomic removal, restart, partial delivery and legacy storage migration.
 - Android BitChat has a separate sealed signing identity and a bounded Rust packet interface. Private relay server admission and credential-free signed provisioning probes are in place. Ordinary routes stay paused when the private mode has no configured profile.
 
 ## Android test build
@@ -22,7 +23,7 @@
 
 ## Remaining implementation and acceptance
 
-1. Finish delivery expiry, cancellation, and storage bounds against PRD 002. Exercise partial group receipts, restart and restore, attachment expiry and cleanup, and concurrent staging. Keep user-visible delivery states accurate.
+1. Finish PRD 002 file expiry, cancellation and storage bounds. Start with `queue_file_body` in [core.rs](crates/privcord-engine/src/core.rs) and the active stream calls in [filestream.rs](crates/privcord-engine/src/core/filestream.rs). Exercise direct and group files, concurrent staging, cleanup, restart and restore, and terminal delivery states.
 2. Implement profile-scoped state and credentials on Android and desktop. Recheck the signed network ID and pinned relay key before presenting membership credentials, restrict routes to the active profile, and keep public and private outboxes separate across profile changes.
 3. Connect the BitChat adapter to Bluetooth GATT, validate official-client traffic, and finish opt-in external Nostr interoperability. See [INTEROPERABILITY.md](docs/INTEROPERABILITY.md).
 4. Collect packet captures across restrictive mode transitions, physical-device and official-client results, independent-provider failover measurements, and an independent security review. Record the build and environment for each result. The Cloud checkout has no physical phones, Android SDK, or Windows installation. The emulator and Windows package checks run in GitHub Actions.
