@@ -2,11 +2,12 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use privcord_crypto::{
-    group, group_coordinator, nostr, peer_auth, pq_channel, prekeys, secure_channel,
+    bitchat, group, group_coordinator, nostr, peer_auth, pq_channel, prekeys, secure_channel,
 };
 use privcord_domain::{blob, files, mesh, message, pairing, peer, social};
 
 fuzz_target!(|data: &[u8]| {
+    let _ = bitchat::PublicReceiver::default().receive(data, 1_700_000_000_000);
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) else {
         return;
     };

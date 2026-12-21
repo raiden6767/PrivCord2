@@ -3154,6 +3154,15 @@ impl Core {
             return Err(ErrorCode::BadFile);
         }
         self.require_outbox_room(recipients.len())?;
+        let needs_staging_space = matches!(&body, FileBody::Bytes(_));
+        if size == 0 || size > privcord_domain::limits::MAX_FILE_BYTES {
+            return Err(ErrorCode::BadFile);
+        }
+        if self.file_quota_exceeded(size)?
+            || (needs_staging_space && self.file_disk_space_insufficient(size))
+        {
+            return Err(ErrorCode::DiskFull);
+        }
         let reply = match reply_to {
             None => None,
             Some(id) => {
@@ -3345,14 +3354,27 @@ impl Core {
         self.send_secure(peer, &declined_frame(id, reason));
     }
 
-    /// The bytes of every file kept on this device.
-    fn stored_file_bytes(&self) -> u64 {
+    /// Whether a new attachment would exceed the retained file quota.
+    pub(crate) fn file_quota_exceeded(&self, offered: usize) -> Result<bool, ErrorCode> {
         self.messages
             .iter()
             .filter(|(_, m)| m.kind == MessageKind::File)
-            .filter_map(|(id, _)| self.ports.storage.file_info(id).ok().flatten())
-            .map(|i| i.size)
-            .sum()
+            .try_fold(0u64, |stored, (id, _)| {
+                let size = self
+                    .ports
+                    .storage
+                    .file_info(id)?
+                    .map_or(0, |info| info.size);
+                Ok(stored.saturating_add(size))
+            })
+            .map(|stored| over_storage_cap(stored, offered))
+    }
+
+    fn file_disk_space_insufficient(&self, offered: usize) -> bool {
+        self.ports
+            .storage
+            .free_bytes()
+            .is_some_and(|free| free < free_space_needed(offered))
     }
 
     fn on_file_offer(&mut self, peer: &UserId, frame: &Value) {
@@ -3407,12 +3429,8 @@ impl Core {
         // person here is told it is their room that ran out: they would otherwise never learn why a friend's file did not
         // arrive. A disk is only asked when the offer is new, and only for files too big to be a small message.
         let no_room = !continuing
-            && (over_storage_cap(self.stored_file_bytes(), size)
-                || self
-                    .ports
-                    .storage
-                    .free_bytes()
-                    .is_some_and(|free| free < free_space_needed(size)));
+            && (self.file_quota_exceeded(size).unwrap_or(true)
+                || self.file_disk_space_insufficient(size));
         if no_room {
             self.hub.publish(EngineEvent::FileTurnedAway { name, size });
             self.decline(peer, &id, DeclineReason::TooLarge);

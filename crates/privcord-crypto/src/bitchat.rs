@@ -3,6 +3,7 @@
 
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 const ANNOUNCE: u8 = 1;
 const TEXT: u8 = 2;
@@ -14,6 +15,8 @@ const MAX_PAYLOAD: usize = 4_096;
 const UNCOMPRESSED_TEXT_LIMIT: usize = 99;
 const MAX_FRAME: usize = 16 + 8 + 8 + MAX_PAYLOAD + 64 + 255;
 const MAX_CLOCK_SKEW_MS: u64 = 10 * 60 * 1_000;
+const MAX_PUBLIC_PEERS: usize = 256;
+const MAX_SEEN_TEXTS: usize = 4_096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicPeer {
@@ -151,6 +154,10 @@ impl<'a> Packet<'a> {
 /// The host must keep established peer keys pinned and handle a key change explicitly.
 pub fn verify_announcement(bytes: &[u8], now_ms: u64) -> Option<PublicPeer> {
     let (packet, signature) = Packet::decode(bytes, now_ms)?;
+    announcement(&packet, signature)
+}
+
+fn announcement(packet: &Packet<'_>, signature: &[u8; 64]) -> Option<PublicPeer> {
     if packet.kind != ANNOUNCE {
         return None;
     }
@@ -183,11 +190,87 @@ pub fn verify_announcement(bytes: &[u8], now_ms: u64) -> Option<PublicPeer> {
 /// Only a known, previously verified peer may produce a text result.
 pub fn verify_public_text<'a>(bytes: &'a [u8], peer: &PublicPeer, now_ms: u64) -> Option<&'a str> {
     let (packet, signature) = Packet::decode(bytes, now_ms)?;
+    public_text(&packet, signature, peer)
+}
+
+fn public_text<'a>(
+    packet: &Packet<'a>,
+    signature: &[u8; 64],
+    peer: &PublicPeer,
+) -> Option<&'a str> {
     if packet.kind != TEXT || packet.sender != peer.id() {
         return None;
     }
     packet.verify(&peer.signing_key, signature)?;
     std::str::from_utf8(packet.payload).ok()
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PublicEvent<'a> {
+    Announcement(PublicPeer),
+    Text { sender: [u8; 8], text: &'a str },
+}
+
+/// Bounded receive state for one BitChat session, separate from native contacts and queues.
+#[derive(Default)]
+pub struct PublicReceiver {
+    peers: BTreeMap<[u8; 8], (PublicPeer, u64)>,
+    seen: BTreeSet<(u64, [u8; 64])>,
+    latest_clock: u64,
+}
+
+impl std::fmt::Debug for PublicReceiver {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PublicReceiver")
+            .field("peer_count", &self.peers.len())
+            .field("recent_text_count", &self.seen.len())
+            .finish()
+    }
+}
+
+impl PublicReceiver {
+    pub fn receive<'a>(&mut self, bytes: &'a [u8], now_ms: u64) -> Option<PublicEvent<'a>> {
+        // A wall-clock rollback must not make previously expired packets eligible again.
+        self.latest_clock = self.latest_clock.max(now_ms);
+        let now = self.latest_clock;
+        let (packet, signature) = Packet::decode(bytes, now)?;
+        if packet.kind == ANNOUNCE {
+            let peer = announcement(&packet, signature)?;
+            if let Some((prior, timestamp)) = self.peers.get(&packet.sender) {
+                if prior.noise_key != peer.noise_key
+                    || prior.signing_key != peer.signing_key
+                    || packet.timestamp <= *timestamp
+                {
+                    return None;
+                }
+            } else if self.peers.len() >= MAX_PUBLIC_PEERS {
+                return None;
+            }
+            self.peers
+                .insert(packet.sender, (peer.clone(), packet.timestamp));
+            return Some(PublicEvent::Announcement(peer));
+        }
+
+        let seen_key = (packet.timestamp, *signature);
+        while self
+            .seen
+            .first()
+            .is_some_and(|(time, _)| *time < now.saturating_sub(MAX_CLOCK_SKEW_MS))
+        {
+            let _ = self.seen.pop_first();
+        }
+        if self.seen.len() >= MAX_SEEN_TEXTS || self.seen.contains(&seen_key) {
+            return None;
+        }
+        let (peer, _) = self.peers.get(&packet.sender)?;
+        let text = public_text(&packet, signature, peer)?;
+        self.seen.insert(seen_key);
+        Some(PublicEvent::Text {
+            sender: packet.sender,
+            text,
+        })
+    }
 }
 
 /// Builds a v1 signed public text frame with a dedicated external signing key.
@@ -270,6 +353,54 @@ mod tests {
         assert_eq!(verify_public_text(&text, &peer, NOW), Some("Hello"));
         text[22] ^= 1;
         assert!(verify_public_text(&text, &peer, NOW).is_none());
+    }
+
+    #[test]
+    fn receive_state_pins_peers_and_suppresses_duplicates_across_relay_ttls() {
+        let signer = signer();
+        let alternate = Ed25519KeyPair::from_seed_unchecked(&[0x41; 32]).unwrap();
+        let announce = encode_announcement("Alice", &NOISE, &signer, NOW).unwrap();
+        let mut message = encode_public_text("hello", &NOISE, &signer, NOW).unwrap();
+        let mut r = PublicReceiver::default();
+        assert!(r.receive(&message, NOW).is_none());
+        assert!(matches!(
+            r.receive(&announce, NOW),
+            Some(PublicEvent::Announcement(_))
+        ));
+        assert!(r.receive(&announce, NOW).is_none());
+        let changed_key = encode_announcement("Alice", &NOISE, &alternate, NOW + 1).unwrap();
+        assert!(r.receive(&changed_key, NOW + 1).is_none());
+        assert_eq!(
+            r.receive(&message, NOW + 1),
+            Some(PublicEvent::Text {
+                sender: peer_id(&NOISE),
+                text: "hello"
+            })
+        );
+        message[2] = 3;
+        assert!(r.receive(&message, NOW + 1).is_none());
+        assert!(r.receive(&message, NOW + MAX_CLOCK_SKEW_MS + 1).is_none());
+        assert!(r.receive(&message, NOW).is_none());
+    }
+
+    #[test]
+    fn a_full_replay_cache_keeps_current_entries_until_they_expire() {
+        let signer = signer();
+        let announce = encode_announcement("Alice", &NOISE, &signer, NOW).unwrap();
+        let message = encode_public_text("first", &NOISE, &signer, NOW).unwrap();
+        let mut r = PublicReceiver::default();
+        assert!(r.receive(&announce, NOW).is_some());
+        for n in 0..MAX_SEEN_TEXTS {
+            let mut signature = [0u8; 64];
+            signature[..std::mem::size_of::<usize>()].copy_from_slice(&n.to_be_bytes());
+            r.seen.insert((NOW, signature));
+        }
+        assert!(r.receive(&message, NOW).is_none());
+        assert_eq!(r.seen.len(), MAX_SEEN_TEXTS);
+        let later = NOW + MAX_CLOCK_SKEW_MS + 1;
+        let fresh = encode_public_text("second", &NOISE, &signer, later).unwrap();
+        assert!(r.receive(&fresh, later).is_some());
+        assert_eq!(r.seen.len(), 1);
     }
 
     #[test]

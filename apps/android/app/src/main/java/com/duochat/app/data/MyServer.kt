@@ -42,6 +42,7 @@ data class ServerInfo(
 interface IdentityChecker {
     fun verify(key: String, nonce: String, sig: String): Boolean
     fun verifyCapabilities(key: String, nonce: String, proof: String): Boolean = false
+    fun verifyPrivateCapabilities(key: String, nonce: String, network: String, proof: String): Boolean = false
     fun fingerprint(key: String): String
 }
 
@@ -50,6 +51,8 @@ object RustIdentityChecker : IdentityChecker {
     override fun verify(key: String, nonce: String, sig: String) = uniffi.privcord_ffi.serverVerifyProof(key, nonce, sig)
     override fun verifyCapabilities(key: String, nonce: String, proof: String) =
         uniffi.privcord_ffi.serverVerifyCapabilities(key, nonce, proof)
+    override fun verifyPrivateCapabilities(key: String, nonce: String, network: String, proof: String) =
+        uniffi.privcord_ffi.serverVerifyPrivateCapabilities(key, nonce, network, proof)
     override fun fingerprint(key: String) = uniffi.privcord_ffi.serverFingerprint(key)
 }
 
@@ -59,6 +62,8 @@ class MyServerException(message: String, val kind: Kind) : Exception(message) {
 
 /** (status, body) of a GET with an optional bearer token. Throws on a network failure. */
 typealias Fetch = (url: String, token: String) -> Pair<Int, String>
+
+data class VerifiedPrivateRelay(val base: String, val key: String, val network: String)
 
 object MyServer {
     const val MAX_SERVERS = 4
@@ -160,6 +165,35 @@ object MyServer {
             "Use an HTTPS bootstrap address with a valid server public key.", MyServerException.Kind.INVALID,
         )
         return match.groupValues[1] to match.groupValues[2].lowercase()
+    }
+
+    /** Credential-free provisioning check. Run off the main thread. */
+    fun verifyPrivateRelay(
+        provisionedAddress: String, network: String, fetch: Fetch = ::httpGet,
+    ): VerifiedPrivateRelay {
+        val pin = bootstrapAddress(provisionedAddress)
+        val origin = pin?.first?.let { runCatching { java.net.URI(it) }.getOrNull() }
+        if (pin == null || origin?.host == null || origin.port > 65535 ||
+            !Regex("^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$").matches(network)
+        ) {
+            throw MyServerException(
+                "Use a pinned HTTPS address and the private network ID from your operator.",
+                MyServerException.Kind.INVALID,
+            )
+        }
+        fun reject() = changed("The relay could not prove membership in the expected private network.")
+        val check = checker ?: throw reject()
+        val (base, key) = pin
+        val nonce = randomNonce()
+        val (status, proof) = try {
+            fetch("$base/identity/capabilities?nonce=$nonce", "")
+        } catch (_: Exception) {
+            throw reject()
+        }
+        if (status !in 200..299 || proof.toByteArray(Charsets.UTF_8).size > 4096 ||
+            !check.verifyPrivateCapabilities(key, nonce, network, proof)
+        ) throw reject()
+        return VerifiedPrivateRelay(base, key, network)
     }
 
     /** Plain http is for this machine and private networks only: a token must never cross the internet unencrypted. */

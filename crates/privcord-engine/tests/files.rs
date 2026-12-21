@@ -75,6 +75,32 @@ fn befriend(a: &mut Node, b: &mut Node) {
     b.core.add_contact(&ac, ContactTrust::Verified).unwrap();
 }
 
+#[test]
+fn outgoing_files_respect_disk_space_without_changing_queued_work() {
+    use privcord_ports::Storage;
+
+    let clock = FakeClock::at(1_700_000_000_000);
+    let mut a = node("alice", &clock);
+    let mut b = node("bob", &clock);
+    befriend(&mut a, &mut b);
+    let pending = a.core.send_message(&b.uid, "already queued", None).unwrap();
+    a.storage.set_free_bytes(Some(1 << 20));
+    assert_eq!(
+        a.core
+            .send_file(&b.uid, "note.txt", "text/plain", b"hello".to_vec(), None),
+        Err(privcord_engine::ErrorCode::DiskFull)
+    );
+    assert_eq!(a.storage.messages().unwrap().len(), 1);
+    assert_eq!(a.storage.outbox().unwrap()[0].message_id, pending);
+    a.storage.set_free_bytes(Some(1 << 30));
+    let file = a
+        .core
+        .send_file(&b.uid, "note.txt", "text/plain", b"hello".to_vec(), None)
+        .unwrap();
+    assert_eq!(a.core.file(&file).unwrap().unwrap().bytes, b"hello");
+    assert_eq!(a.storage.outbox().unwrap().len(), 2);
+}
+
 /// Deliver every frame in flight between all nodes until quiet.
 fn pump(nodes: &mut [&mut Node]) {
     loop {

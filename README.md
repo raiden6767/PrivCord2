@@ -38,7 +38,7 @@ The [master PRD](docs/MASTER_PRD_000-003.md) brings the three workstreams into o
 
 | Work | Status |
 |---|---|
-| **Messaging interoperability** · PRD 001 | The shared engine defines a protocol adapter boundary, protocol-specific identities, and rules for sending based on each conversation's capabilities. Live BitChat and external Nostr messaging adapters are pending. [PRD](docs/INTEROPERABILITY_PRD.md) · [Implementation and audit](docs/INTEROPERABILITY.md) |
+| **Messaging interoperability** · PRD 001 | The shared engine defines a protocol adapter boundary and protocol-specific identities. The BitChat public receiver pins peer keys for the session and discards duplicate packets. Live BitChat and external Nostr messaging adapters are pending. [PRD](docs/INTEROPERABILITY_PRD.md) · [Implementation and audit](docs/INTEROPERABILITY.md) |
 | **Adaptive delivery** · PRD 002 | The integration candidate combines Offline Only, Battery Saver, recovery of queued messages after an authenticated route change, and bounded outbox admission. Saved offline policy also pauses server discovery. [Offline transport](https://github.com/raiden6767/PrivCord2/pull/12) · [Delivery recovery](https://github.com/raiden6767/PrivCord2/pull/13) · [Outbox capacity](https://github.com/raiden6767/PrivCord2/pull/14) · [Battery Saver](https://github.com/raiden6767/PrivCord2/pull/15) |
 | **Distributed networking** · PRD 003 | Signed capabilities, pinned HTTPS bootstrap links, independent discovery and controlled relay failover are on `main`. Private relays enforce membership and sign their network ID. The app Private Network profile, public bootstrap discovery and physical-device validation are still open. [PRD](docs/DISTRIBUTED_NETWORK_PRD.md) · [Implementation and test results](docs/DISTRIBUTED_NETWORK.md) |
 
@@ -144,7 +144,7 @@ signed response before using the node's advertised message relay or TURN service
 The app checks saved servers independently. If one node is down or fails verification, other eligible routes
 can still carry traffic. A controlled two-relay test delivered a sealed message after one relay shut down.
 Operators of private relays can verify a node's signed network ID and pinned key with `inspect-node --private-network`.
-The Android and desktop native cores can verify the same signed proof against an expected network ID.
+The Android and desktop provisioning checks verify the same signed proof against an expected network ID before any membership token is sent.
 Public bootstrap directories, the app Private Network profile and physical-device failover testing remain in progress.
 Setup instructions and test conditions are in the [distributed network guide](docs/DISTRIBUTED_NETWORK.md).
 

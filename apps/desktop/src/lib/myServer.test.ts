@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_NETWORK_CONFIG } from '@duochat/protocol';
-import { candidates, discover, isPrivateHost, needsRefresh, overlay, parseSavedServers, refresh, relayUrl, setIdentityChecker, strip, stunFromTurn, type FetchLike } from './myServer';
+import { candidates, discover, isPrivateHost, needsRefresh, overlay, parseSavedServers, refresh, relayUrl, setIdentityChecker, strip, stunFromTurn, verifyPrivateRelay, type FetchLike } from './myServer';
 
 // Taken from a running privcord-server (GET /.well-known/privcord-server and GET /turn).
 const ABOUT = {
@@ -25,6 +25,40 @@ function server(opts: { token?: string; about?: unknown } = {}): FetchLike {
 }
 
 describe('my server', () => {
+  it('probes only the pinned private origin with a fresh challenge and no credentials', async () => {
+    const key = 'ab'.repeat(32);
+    const base = 'https://private.example.org';
+    const nonces = new Set<string>();
+    const fetchProof: typeof fetch = async (input, init) => {
+      const url = new URL(String(input));
+      expect(url.origin + url.pathname).toBe(`${base}/identity/capabilities`);
+      expect(url.hash).toBe('');
+      expect(init).toMatchObject({ credentials: 'omit', redirect: 'error', cache: 'no-store' });
+      expect(init?.headers).toBeUndefined();
+      const nonce = url.searchParams.get('nonce')!;
+      expect(nonce).toMatch(/^[a-f0-9]{32}$/);
+      nonces.add(nonce);
+      return new Response(JSON.stringify({ nonce }));
+    };
+    setIdentityChecker({
+      verify: async () => false, fingerprint: async () => '',
+      verifyPrivateCapabilities: async (pin, nonce, network, proof) =>
+        pin === key && network === 'orchard' && JSON.parse(proof).nonce === nonce,
+    });
+    try {
+      const link = `${base}/#privcord-node=${key}`;
+      await expect(verifyPrivateRelay(link, 'orchard', fetchProof)).resolves.toEqual({ base, key, network: 'orchard' });
+      await expect(verifyPrivateRelay(link, 'harbor', fetchProof)).rejects.toMatchObject({ kind: 'identity-changed' });
+      expect(nonces.size).toBe(2);
+      await expect(verifyPrivateRelay(link, 'orchard', async () => new Response('x'.repeat(4097))))
+        .rejects.toMatchObject({ kind: 'identity-changed' });
+      await expect(verifyPrivateRelay(base, 'orchard', fetchProof)).rejects.toMatchObject({ kind: 'invalid' });
+      expect(nonces.size).toBe(2);
+    } finally {
+      setIdentityChecker(null);
+    }
+  });
+
   it('tries https then http for a bare address, and only what was typed otherwise', () => {
     expect(candidates('relay.example.com')).toEqual(['https://relay.example.com', 'http://relay.example.com']);
     expect(candidates('http://10.0.0.5:8787/x')).toEqual(['http://10.0.0.5:8787']);

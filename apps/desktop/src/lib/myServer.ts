@@ -40,6 +40,7 @@ export interface ServerIdentity {
 export interface IdentityChecker {
   verify(key: string, nonce: string, sig: string): Promise<boolean>;
   verifyCapabilities?(key: string, nonce: string, proof: string): Promise<boolean>;
+  verifyPrivateCapabilities?(key: string, nonce: string, network: string, proof: string): Promise<boolean>;
   fingerprint(key: string): Promise<string>;
 }
 
@@ -207,6 +208,59 @@ function randomNonce(): string {
   const b = new Uint8Array(16);
   crypto.getRandomValues(b);
   return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+/** Credential-free private provisioning probe. The expected scope comes from the operator. */
+export async function verifyPrivateRelay(
+  provisionedAddress: string, network: string, fetchImpl: typeof fetch = fetch,
+): Promise<{ base: string; key: string; network: string }> {
+  const pin = bootstrapAddress(provisionedAddress);
+  const validNetwork = network.trim() === network && /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(network);
+  let base: string | undefined;
+  try {
+    if (pin) base = new URL(pin.base).origin;
+  } catch {
+    // Invalid authority.
+  }
+  if (!pin || !base || !validNetwork) {
+    throw new MyServerError('Use a pinned HTTPS address and the private network ID from your operator.', 'invalid');
+  }
+  const check = checker;
+  const reject = () => new MyServerError('The relay could not prove membership in the expected private network.', 'identity-changed');
+  if (!check?.verifyPrivateCapabilities) throw reject();
+  const nonce = randomNonce();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const response = await fetchImpl(`${base}/identity/capabilities?nonce=${nonce}`, {
+      credentials: 'omit', redirect: 'error', cache: 'no-store', signal: controller.signal,
+    });
+    const reader = response.body?.getReader();
+    if (!reader) throw reject();
+    const bytes = new Uint8Array(4096);
+    let length = 0;
+    try {
+      if (!response.ok) throw reject();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (length + value.length > bytes.length) throw reject();
+        bytes.set(value, length);
+        length += value.length;
+      }
+    } finally {
+      controller.abort();
+      reader.releaseLock();
+    }
+    const proof = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length));
+    if (!(await check.verifyPrivateCapabilities(pin.key, nonce, network, proof))) throw reject();
+    return { base, key: pin.key, network };
+  } catch (error) {
+    if (error instanceof MyServerError) throw error;
+    throw reject();
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 /**

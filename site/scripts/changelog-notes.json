@@ -1,4 +1,12 @@
 {
+  "outgoing-attachment-quota": [
+    {
+      "title": "Outgoing attachments respect local storage limits",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Uploads and direct file sends check the device's retained attachment limit before queuing a file.",
+      "why": "Sending a file when storage is full should leave already queued messages and attachments intact."
+    }
+  ],
   "4c82f71": [
     {
       "title": "Queued messages recover after a route drops",

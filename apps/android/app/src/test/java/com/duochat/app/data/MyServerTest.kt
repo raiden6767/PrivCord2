@@ -23,6 +23,40 @@ class MyServerTest {
     }
 
     @Test
+    fun `private relay probe sends only a fresh challenge to the pinned HTTPS origin`() {
+        val key = "ab".repeat(32)
+        val base = "https://private.example.org"
+        val link = "$base/#privcord-node=$key"
+        val nonces = mutableSetOf<String>()
+        val fetchProof: Fetch = { url, token ->
+            assertTrue(url.startsWith("$base/identity/capabilities?nonce="))
+            assertTrue(token.isEmpty())
+            val nonce = url.substringAfter("nonce=")
+            assertTrue(Regex("[a-f0-9]{32}").matches(nonce))
+            nonces.add(nonce)
+            200 to nonce
+        }
+        MyServer.checker = object : IdentityChecker {
+            override fun verify(key: String, nonce: String, sig: String) = false
+            override fun fingerprint(key: String) = ""
+            override fun verifyPrivateCapabilities(key: String, nonce: String, network: String, proof: String) =
+                key == "ab".repeat(32) && network == "orchard" && nonce == proof
+        }
+        try {
+            assertEquals(VerifiedPrivateRelay(base, key, "orchard"), MyServer.verifyPrivateRelay(link, "orchard", fetchProof))
+            try {
+                MyServer.verifyPrivateRelay(link, "harbor", fetchProof)
+                fail("expected the wrong scope to fail")
+            } catch (e: MyServerException) {
+                assertEquals(MyServerException.Kind.IDENTITY_CHANGED, e.kind)
+            }
+            assertEquals(2, nonces.size)
+        } finally {
+            MyServer.checker = null
+        }
+    }
+
+    @Test
     fun `candidates try https then http for a bare address`() {
         assertEquals(listOf("https://r.example.com", "http://r.example.com"), MyServer.candidates("r.example.com"))
         assertEquals(listOf("http://10.0.0.5:8787"), MyServer.candidates("http://10.0.0.5:8787/x"))

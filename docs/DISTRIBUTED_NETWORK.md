@@ -88,7 +88,7 @@ privcord-server inspect-node https://relay.example.org --key "$PINNED_SERVER_KEY
 
 The check sends no membership token. It rejects a mismatched scope, a public proof, or a private proof advertising incompatible roles. Use HTTPS for remote checks. Plain HTTP is accepted for literal loopback addresses in local tests.
 
-The Android and desktop native bridges expose the same scope check to app code. It takes the expected network ID, pinned key, fresh challenge and bounded proof. The apps still need private profile provisioning, scoped credential storage and route enforcement before they can connect to private relays.
+The Android and desktop provisioning checks accept a pinned HTTPS address and a separately supplied network ID. They generate a fresh challenge, refuse redirects and oversized proofs, and send no membership token. A successful check provides the verified origin, pin and scope for a future profile. The apps still need profile setup, scoped credential storage and route enforcement before they can connect to private relays.
 
 ## Self-hosted relay shutdown and restart
 
