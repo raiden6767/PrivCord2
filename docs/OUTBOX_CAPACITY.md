@@ -8,4 +8,6 @@ The 8 GiB retained attachment cap applies to sends as well as receives. The engi
 
 New and manually retried direct texts have a seven-day automatic delivery window. Expiration frees the delivery slot and retains the text with the existing failed-delivery status. An explicit retry starts another window. Native backups preserve the deadline, and relay reposts request a TTL no longer than the remaining window. Expiration cannot retract a copy already received by a peer. Group messages, files and undated legacy queue rows keep their existing retry behavior.
 
+Use **Cancel and remove queued send** in the Android or desktop message menu to stop retries for your queued direct text. The engine checks that the text is still queued, then removes the local message and outbox row together. The removal syncs to linked devices. Cancellation stops future attempts from this install. A copy already handed to a relay, peer, or linked device can still arrive.
+
 Database schema 6 adds the optional deadline. Upgrade retains existing rows and saves a copy of an older database before migrating. Older builds reject a schema 6 database. A rollback requiring the pre-migration database also requires accounting for changes made after the upgrade.

@@ -1,4 +1,12 @@
 {
+  "cancel-queued-send": [
+    {
+      "title": "Cancel a queued direct text",
+      "areas": ["android", "windows", "linux"],
+      "changed": "The message menu can cancel a still-queued direct text and remove it from your chat.",
+      "why": "A text waiting for a connection can be removed before PrivCord retries it."
+    }
+  ],
   "direct-text-expiry": [
     {
       "title": "Direct texts stop retrying after seven days",

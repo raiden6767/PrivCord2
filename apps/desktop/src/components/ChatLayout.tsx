@@ -203,6 +203,7 @@ export function ChatLayout({
   const [query, setQuery] = useState('');
   const [focusId, setFocusId] = useState<string | null>(null);
   const [legacyError, setError] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<{ chat: string | null; message: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const newRef = useRef<HTMLDivElement>(null);
   const [newOpen, setNewOpen] = useState(false);
@@ -702,6 +703,15 @@ export function ChatLayout({
               </div>
             ) : null}
 
+            {cancelError && cancelError.chat === selected ? (
+              <div className="banner error" role="alert">
+                <AlertIcon size={16} />
+                <span>{cancelError.message}</span>
+                <button type="button" className="icon-button subtle" aria-label="Dismiss" onClick={() => setCancelError(null)}>
+                  <XIcon size={15} />
+                </button>
+              </div>
+            ) : null}
             {state.error ? (
               <div className="banner error" role="alert">
                 <AlertIcon size={16} />
@@ -764,6 +774,12 @@ export function ChatLayout({
               onRetry={(id) => void engine?.retry(id)}
               onReact={(id, emoji) => engine?.react(id, emoji)}
               onDelete={(id, everyone) => engine?.deleteMessage(id, everyone)}
+              onCancelQueued={engine?.chatTool && !isSelf ? (id) => {
+                setCancelError(null);
+                void engine.chatTool?.<boolean>('cancel_queued_send', id).then((cancelled) => {
+                  if (!cancelled) setCancelError({ chat: selected, message: 'That message is no longer queued.' });
+                }, () => setCancelError({ chat: selected, message: 'Could not cancel the send. Try again.' }));
+              } : undefined}
               showDelivery={!isSelf}
               onDetails={isSelf ? undefined : (message) => setDetailsId(message.messageId)}
               focusId={focusId}

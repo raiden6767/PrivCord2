@@ -24,6 +24,12 @@ const text = (paths: string[]) => paths.map((p) => readFileSync(p, 'utf8')).join
 describe('engine and screens agree', () => {
   const rust = text(files(join(root, 'crates'), '.rs')) + text(files(join(root, 'apps/desktop/src-tauri/src'), '.rs'));
 
+  it('both message menus call the guarded queued-send cancellation action', () => {
+    expect(text([join(root, 'apps/desktop/src/components/ChatLayout.tsx')])).toContain("'cancel_queued_send'");
+    expect(text([join(root, 'apps/android/app/src/main/java/com/duochat/app/ui/ChatScreen.kt')])).toContain('"cancel_queued_send"');
+    expect(text([join(root, 'crates/privcord-engine/src/core/chat_tools.rs')])).toContain('"cancel_queued_send" =>');
+  });
+
   it('both apps wait through a relay retry and the reply delay', () => {
     const sync = text([join(root, 'crates/privcord-engine/src/core/sync.rs')]);
     const retry = Number(sync.match(/HELLO_WITH_GAPS_MS: i64 = (\d+) \* 1000/)?.[1]) * 1000;

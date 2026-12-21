@@ -205,6 +205,7 @@ fun ChatScreen(
     val isSelf = conversationId == state.uid
     val title = if (isSelf) "Saved messages" else friend?.name ?: group?.name ?: channel?.let { "# ${it.name}" } ?: "Chat"
     val messages = state.messages[conversationId].orEmpty()
+    val context = LocalContext.current
     val canWrite = state.phase == EnginePhase.READY && (isSelf || friend != null || group?.iAmMember == true || channel != null)
     var menuOpen by remember { mutableStateOf(false) }
     var clearConfirm by remember { mutableStateOf(false) }
@@ -519,6 +520,16 @@ fun ChatScreen(
                 onRetry = onRetry,
                 onReply = { replyingTo = it },
                 onDelete = onDeleteMessage,
+                onCancelQueued = if (queueChatTool != null && !isSelf) { id ->
+                    queueChatTool("cancel_queued_send", id, "") { result ->
+                        val message = when {
+                            result.isFailure -> "Could not cancel the send. Try again."
+                            result.getOrNull() != "true" -> "That message is no longer queued."
+                            else -> null
+                        }
+                        if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    }
+                } else null,
                 earlier = state.earlier[conversationId] ?: 0,
                 onLoadEarlier = onLoadEarlier,
                 onDetails = { detailsId = it.messageId },
@@ -598,6 +609,7 @@ private fun MessageList(
     onRetry: (String) -> Unit,
     onReply: (ChatMessage) -> Unit,
     onDelete: (String, Boolean) -> Unit,
+    onCancelQueued: ((String) -> Unit)?,
     onDetails: (ChatMessage) -> Unit = {},
     onReact: (String, String) -> Unit,
     loadFile: suspend (String) -> Pair<FileMeta, ByteArray>?,
@@ -734,6 +746,7 @@ private fun MessageList(
                         onRetry = onRetry,
                         onReply = onReply,
                         onDelete = onDelete,
+                        onCancelQueued = onCancelQueued,
                         onDetails = onDetails,
                         onReact = onReact,
                         selfUid = selfUid,
@@ -811,6 +824,7 @@ private fun MessageBubble(
     onRetry: (String) -> Unit,
     onReply: (ChatMessage) -> Unit,
     onDelete: (String, Boolean) -> Unit,
+    onCancelQueued: ((String) -> Unit)?,
     onDetails: (ChatMessage) -> Unit = {},
     onReact: (String, String) -> Unit,
     selfUid: String,
@@ -1075,6 +1089,12 @@ private fun MessageBubble(
                 if (own && showDelivery && !message.deleted) DropdownMenuItem(
                     text = { Text("Delivery details") },
                     onClick = { menuOpen = false; onDetails(message) },
+                )
+                if (onCancelQueued != null && own && !isGroup && !message.deleted &&
+                    message.type == MessageType.TEXT && message.deliveryState == DeliveryState.QUEUED
+                ) DropdownMenuItem(
+                    text = { Text("Cancel and remove queued send") },
+                    onClick = { menuOpen = false; onCancelQueued(message.messageId) },
                 )
                 if (!message.deleted) DropdownMenuItem(
                     text = { Text("Delete for me") },

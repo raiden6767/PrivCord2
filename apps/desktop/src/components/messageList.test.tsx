@@ -8,6 +8,30 @@ import type { UiMessage } from '../lib/chatTypes';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+it('offers cancellation only for a queued direct text and passes its message ID', async () => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const cancel = vi.fn();
+  const queued = message('queued', 'me', 'still waiting', true, { deliveryState: 'QUEUED' });
+  const sent = message('sent', 'me', 'already sent', true, { deliveryState: 'SENT' });
+  await act(async () => root.render(
+    <MessageList convId="ann" messages={[queued, sent]} isGroup={false} empty="" onRetry={() => undefined}
+      onReply={() => undefined} loadFile={async () => null} onCancelQueued={cancel} />,
+  ));
+  const menus = host.querySelectorAll<HTMLButtonElement>('[aria-label="More actions"]');
+  await act(async () => menus[1]!.click());
+  expect(host.querySelector('[role="menu"]')?.textContent).not.toContain('Cancel and remove queued send');
+  await act(async () => menus[0]!.click());
+  const action = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    .find(button => button.textContent === 'Cancel and remove queued send');
+  expect(action).toBeDefined();
+  await act(async () => action!.click());
+  expect(cancel).toHaveBeenCalledExactlyOnceWith('queued');
+  act(() => root.unmount());
+  host.remove();
+});
+
 it('counts every message that arrived together while the person reads older ones', async () => {
   const host = document.createElement('div');
   document.body.appendChild(host);

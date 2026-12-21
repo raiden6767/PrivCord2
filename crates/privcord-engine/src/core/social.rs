@@ -92,6 +92,28 @@ impl Core {
         Ok(())
     }
 
+    /// Stop a queued direct text and remove it from this account's history.
+    pub fn cancel_queued_send(&mut self, id: &MessageId) -> Result<bool, ErrorCode> {
+        self.require_live()?;
+        let own = self.uid.as_ref().ok_or(ErrorCode::NoIdentity)?;
+        let queued = self.messages.meta(id).is_some_and(|row| {
+            &row.sender_id == own
+                && row.kind == MessageKind::Text
+                && row.delivery_state == DeliveryState::Queued
+                && matches!(row.conversation, ConversationId::Direct(_))
+                && self
+                    .outbox
+                    .iter()
+                    .any(|entry| &entry.message_id == id && entry.attempts == 0)
+        });
+        if !queued {
+            return Ok(false);
+        }
+        self.delete_here(std::slice::from_ref(id))?;
+        self.sealed.reset_message_retry(id);
+        Ok(true)
+    }
+
     /// Remove messages from this install (and, through sync, from the account's other devices), as "delete for me" does.
     pub(super) fn delete_here(&mut self, ids: &[MessageId]) -> Result<(), ErrorCode> {
         let ops: Vec<StorageOp> = ids.iter().cloned().map(StorageOp::DeleteMessage).collect();

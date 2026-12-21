@@ -488,11 +488,39 @@ fn cancelling_unsent_text_clears_the_persistent_outbox_before_reconnection() {
         .send_message(&bu, "cancel before reconnecting", None)
         .unwrap();
     assert_eq!(status(&a, &id), DeliveryState::Queued);
-    a.core.delete_message(&id, false).unwrap();
+    a.storage.fail_next_applies(1);
+    assert!(a
+        .core
+        .chat_tool("cancel_queued_send", id.as_str(), "")
+        .is_err());
+    assert_eq!(status(&a, &id), DeliveryState::Queued);
+    assert_eq!(a.storage.outbox().unwrap().len(), 1);
+    assert_eq!(
+        a.core
+            .chat_tool("cancel_queued_send", id.as_str(), "")
+            .unwrap(),
+        "true"
+    );
     assert!(a.storage.outbox().unwrap().is_empty());
 
+    let mut a = boot(
+        "alice",
+        a.storage.clone(),
+        a.secure.clone(),
+        a.clock.clone(),
+    );
     connect(&mut a, &mut b, &au, &bu);
     assert!(texts(&b, &au).is_empty());
+    let delivered = a.core.send_message(&bu, "already delivered", None).unwrap();
+    pump(&mut a, &mut b, &au, &bu);
+    assert_eq!(status(&a, &delivered), DeliveryState::Delivered);
+    assert_eq!(
+        a.core
+            .chat_tool("cancel_queued_send", delivered.as_str(), "")
+            .unwrap(),
+        "false"
+    );
+    assert_eq!(texts(&a, &bu), ["already delivered"]);
 }
 
 #[test]

@@ -125,6 +125,10 @@ impl Core {
             )
         };
         let result = match action {
+            "cancel_queued_send" => {
+                let message = MessageId::new(id).map_err(|_| ErrorCode::UnknownMessage)?;
+                json!(self.cancel_queued_send(&message)?)
+            }
             "sync_now" => {
                 self.request_account_sync()?;
                 Value::Null

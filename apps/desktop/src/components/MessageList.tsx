@@ -467,6 +467,7 @@ export function MessageList({
   onMute,
   onReact,
   onDelete,
+  onCancelQueued,
   onDetails,
   focusId,
   onFocused,
@@ -483,6 +484,7 @@ export function MessageList({
   onFocused?: () => void;
   onReact?: (messageId: string, emoji: string) => void;
   onDelete?: (messageId: string, everyone: boolean) => void;
+  onCancelQueued?: (messageId: string) => void;
   /** Show who got the message and how. */
   onDetails?: (message: UiMessage) => void;
   messages: UiMessage[];
@@ -805,6 +807,12 @@ export function MessageList({
                       {own && !message.deleted && onDetails ? (
                         <button type="button" role="menuitem" onClick={() => { onDetails(message); setMenuFor(null); }}>
                           Delivery details
+                        </button>
+                      ) : null}
+                      {onCancelQueued && own && !isGroup && !message.deleted &&
+                        message.type === 'text' && message.deliveryState === 'QUEUED' ? (
+                        <button type="button" role="menuitem" onClick={() => { onCancelQueued(message.messageId); setMenuFor(null); }}>
+                          Cancel and remove queued send
                         </button>
                       ) : null}
                       <button type="button" role="menuitem" onClick={() => { onDelete?.(message.messageId, false); setMenuFor(null); }}>
