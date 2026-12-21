@@ -136,11 +136,24 @@ jobs:
           for abi in arm64-v8a armeabi-v7a; do
             unzip -l apps/android/app/build/outputs/apk/release/app-$abi-release.apk | grep "lib/$abi/libprivcord_ffi.so"
           done
+      - name: Verify APK signatures and record build provenance
+        working-directory: apps/android/app/build/outputs/apk/release
+        run: |
+          set -euo pipefail
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          for abi in arm64-v8a armeabi-v7a; do
+            "$apksigner" verify "app-$abi-release.apk"
+          done
+          sha256sum app-arm64-v8a-release.apk app-armeabi-v7a-release.apk > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE_COMMIT
       - uses: actions/upload-artifact@v7
         with:
           name: duochat-android
           retention-days: 3
-          path: apps/android/app/build/outputs/apk/release/*.apk
+          path: |
+            apps/android/app/build/outputs/apk/release/*.apk
+            apps/android/app/build/outputs/apk/release/SHA256SUMS
+            apps/android/app/build/outputs/apk/release/SOURCE_COMMIT
 
   publish:
     name: Replace the release files
