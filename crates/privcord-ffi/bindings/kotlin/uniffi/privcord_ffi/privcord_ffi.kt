@@ -939,6 +939,8 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_privcord_ffi_checksum_func_server_verify_capabilities(
     ): Int
+    external fun uniffi_privcord_ffi_checksum_func_server_verify_private_capabilities(
+    ): Int
     external fun uniffi_privcord_ffi_checksum_func_server_verify_proof(
     ): Int
     external fun uniffi_privcord_ffi_checksum_method_gametransportcallbacks_send_game_binary(
@@ -1630,6 +1632,8 @@ internal object UniffiLib {
     ): RustBuffer.ByValue
     external fun uniffi_privcord_ffi_fn_func_server_verify_capabilities(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`proof`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
+    external fun uniffi_privcord_ffi_fn_func_server_verify_private_capabilities(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`network`: RustBuffer.ByValue,`proof`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_privcord_ffi_fn_func_server_verify_proof(`key`: RustBuffer.ByValue,`nonce`: RustBuffer.ByValue,`sig`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun ffi_privcord_ffi_rustbuffer_alloc(`size`: Long,uniffi_out_err: Pointer, 
@@ -1770,6 +1774,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_privcord_ffi_checksum_func_server_verify_capabilities() and 0xFFFF) != 3732) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_privcord_ffi_checksum_func_server_verify_private_capabilities() and 0xFFFF) != 64319) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_privcord_ffi_checksum_func_server_verify_proof() and 0xFFFF) != 6171) {
@@ -13810,6 +13817,23 @@ public object FfiConverterMapStringULong: FfiConverterRustBuffer<Map<kotlin.Stri
         
         FfiConverterString.lower(`key`),
         FfiConverterString.lower(`nonce`),
+        FfiConverterString.lower(`proof`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Checks a private relay's signed proof against the expected network and pinned key.
+         */ fun `serverVerifyPrivateCapabilities`(`key`: kotlin.String, `nonce`: kotlin.String, `network`: kotlin.String, `proof`: kotlin.String): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_privcord_ffi_fn_func_server_verify_private_capabilities(
+    
+        
+        FfiConverterString.lower(`key`),
+        FfiConverterString.lower(`nonce`),
+        FfiConverterString.lower(`network`),
         FfiConverterString.lower(`proof`),_status)
 }
     )

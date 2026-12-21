@@ -88,6 +88,8 @@ privcord-server inspect-node https://relay.example.org --key "$PINNED_SERVER_KEY
 
 The check sends no membership token. It rejects a mismatched scope, a public proof, or a private proof advertising incompatible roles. Use HTTPS for remote checks. Plain HTTP is accepted for literal loopback addresses in local tests.
 
+The Android and desktop native bridges expose the same scope check to app code. It takes the expected network ID, pinned key, fresh challenge and bounded proof. The apps still need private profile provisioning, scoped credential storage and route enforcement before they can connect to private relays.
+
 ## Self-hosted relay shutdown and restart
 
 Unix service managers can stop `privcord-server serve` with SIGTERM. The server follows the same shutdown path as Ctrl+C and closes its relay storage before the process exits.

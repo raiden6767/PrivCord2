@@ -2793,6 +2793,17 @@ pub fn server_verify_capabilities(key: String, nonce: String, proof: String) -> 
     privcord_crypto::server_identity::verify_capabilities(&key, &nonce, &proof)
 }
 
+/// Checks a private relay's signed proof against the expected network and pinned key.
+#[uniffi::export]
+pub fn server_verify_private_capabilities(
+    key: String,
+    nonce: String,
+    network: String,
+    proof: String,
+) -> bool {
+    privcord_crypto::server_identity::verify_private_capabilities(&key, &nonce, &network, &proof)
+}
+
 /// Version of the Rust core inside this build.
 #[uniffi::export]
 pub fn core_version() -> String {

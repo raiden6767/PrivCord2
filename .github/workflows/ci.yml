@@ -93,9 +93,16 @@ jobs:
         run: |
           python3 docs/rust/tools/gen_migration_map.py
           git diff --exit-code docs/rust/MIGRATION_MAP.md
-      - name: Pure crates build for the other declared targets
+      - name: Install cross-compilers for native dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu gcc-mingw-w64-x86-64
+      - name: Engine crates build for the other declared targets
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          export CC_aarch64_linux_android="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          test -x "$CC_aarch64_linux_android"
           rustup target add aarch64-linux-android x86_64-pc-windows-gnu aarch64-unknown-linux-gnu
           for t in aarch64-linux-android x86_64-pc-windows-gnu aarch64-unknown-linux-gnu; do
             cargo check --locked --target "$t" -p privcord-domain -p privcord-crypto -p privcord-ports -p privcord-engine

@@ -239,6 +239,16 @@ async fn private_node_capabilities_prove_the_expected_network() {
     assert_eq!(proof.private_network_id.as_deref(), Some("orchard"));
     let wire = serde_json::to_string(&proof).unwrap();
     assert!(!wire.contains(ORCHARD_TOKEN));
+    let verify_client = privcord_crypto::server_identity::verify_private_capabilities;
+    assert!(verify_client(key, &proof.nonce, "orchard", &wire));
+    assert!(!verify_client(key, &proof.nonce, "harbor", &wire));
+    assert!(!verify_client(key, "fedcba9876543210", "orchard", &wire));
+    assert!(!verify_client(
+        &"00".repeat(32),
+        &proof.nonce,
+        "orchard",
+        &wire
+    ));
     assert!(!privcord_crypto::server_identity::verify_capabilities(
         key,
         &proof.nonce,
@@ -252,6 +262,12 @@ async fn private_node_capabilities_prove_the_expected_network() {
     let mut wrong_scope = proof.clone();
     wrong_scope.private_network_id = Some("harbor".into());
     assert!(!wrong_scope.verify_for_network(key, &proof.nonce, Some("harbor")));
+    assert!(!verify_client(
+        key,
+        &proof.nonce,
+        "harbor",
+        &serde_json::to_string(&wrong_scope).unwrap(),
+    ));
     let mut dropped_scope = proof.clone();
     dropped_scope.private_network_id = None;
     dropped_scope.version = 1;

@@ -144,6 +144,7 @@ signed response before using the node's advertised message relay or TURN service
 The app checks saved servers independently. If one node is down or fails verification, other eligible routes
 can still carry traffic. A controlled two-relay test delivered a sealed message after one relay shut down.
 Operators of private relays can verify a node's signed network ID and pinned key with `inspect-node --private-network`.
+The Android and desktop native cores can verify the same signed proof against an expected network ID.
 Public bootstrap directories, the app Private Network profile and physical-device failover testing remain in progress.
 Setup instructions and test conditions are in the [distributed network guide](docs/DISTRIBUTED_NETWORK.md).
 

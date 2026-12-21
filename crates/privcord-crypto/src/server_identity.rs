@@ -94,6 +94,30 @@ struct CapabilityProof {
     sig: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PrivateCapabilityProof {
+    version: u8,
+    key: String,
+    nonce: String,
+    capabilities: Roles,
+    private_network_id: String,
+    sig: String,
+}
+
+impl Roles {
+    fn proof_context(&self, version: u8) -> String {
+        format!(
+            "node-capabilities-v{version}:{}:{}:{}:{}:{}",
+            u8::from(self.relay),
+            u8::from(self.mailbox),
+            u8::from(self.nostr),
+            u8::from(self.turn),
+            u8::from(self.requires_token),
+        )
+    }
+}
+
 /// Verify the versioned capability reply from a pinned or freshly authenticated server key.
 pub fn verify_capabilities(key: &str, nonce: &str, proof: &str) -> bool {
     if proof.len() > 4096 {
@@ -110,21 +134,46 @@ pub fn verify_capabilities(key: &str, nonce: &str, proof: &str) -> bool {
     {
         return false;
     }
-    let context = format!(
-        "node-capabilities-v1:{}:{}:{}:{}:{}",
-        u8::from(r.relay),
-        u8::from(r.mailbox),
-        u8::from(r.nostr),
-        u8::from(r.turn),
-        u8::from(r.requires_token),
-    );
     verify_scoped(
         "privcord-prove-for-v1",
         key,
-        Some(&context),
+        Some(&r.proof_context(1)),
         nonce,
         &reply.sig,
     )
+}
+
+/// Verify the network ID and roles against a separately provisioned pin and network ID.
+pub fn verify_private_capabilities(key: &str, nonce: &str, network: &str, proof: &str) -> bool {
+    if proof.len() > 4096
+        || !(1..=64).contains(&network.len())
+        || !network
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        || network.starts_with('-')
+        || network.ends_with('-')
+    {
+        return false;
+    }
+    let Ok(reply) = serde_json::from_str::<PrivateCapabilityProof>(proof) else {
+        return false;
+    };
+    let roles = reply.capabilities;
+    reply.version == 2
+        && reply.private_network_id == network
+        && reply.key.eq_ignore_ascii_case(key)
+        && reply.nonce == nonce
+        && roles.relay
+        && roles.requires_token
+        && !roles.nostr
+        && !roles.turn
+        && verify_scoped(
+            "privcord-prove-for-v1",
+            key,
+            Some(&format!("{}:{network}", roles.proof_context(2))),
+            nonce,
+            &reply.sig,
+        )
 }
 
 #[cfg(test)]
