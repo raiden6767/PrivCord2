@@ -7,9 +7,10 @@
 //! * it does not create a runtime per call: the engine owns its thread, calls here only wait for its answer;
 //! * adapters (secure storage, transport, notifications) are implemented by the platform and passed in as callbacks.
 //!
-//! One thing does cross the boundary on purpose: the identity's private scalars go *into* the platform's
+//! The PrivCord identity's private scalars go *into* the platform's
 //! `SecureStoreCallbacks` (Android Keystore, Windows Credential Manager, ...) to be stored, and come back from it when
-//! the identity is loaded. They never go to UI code, and the callback trait is the only place they appear.
+//! the identity is loaded. The BitChat key callback separately supplies BitChat key material to Rust. Keep both
+//! callbacks within platform key storage code.
 
 use privcord_crypto::rng::OsEntropy;
 use privcord_domain::{
@@ -31,6 +32,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use zeroize::Zeroizing;
+
+mod bitchat;
+pub use bitchat::{BitChatKeyCallbacks, BitChatPublicMessage, BitChatSession};
 
 uniffi::setup_scaffolding!();
 

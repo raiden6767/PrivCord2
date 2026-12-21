@@ -13,7 +13,8 @@ const BROADCAST: [u8; 8] = [0xff; 8];
 const MAX_PAYLOAD: usize = 4_096;
 // Older transceivers can re-compress packets when reconstructing the signature preimage.
 const UNCOMPRESSED_TEXT_LIMIT: usize = 99;
-const MAX_FRAME: usize = 16 + 8 + 8 + MAX_PAYLOAD + 64 + 255;
+/// Largest complete signed wire packet accepted by the public codec.
+pub const MAX_PUBLIC_PACKET_BYTES: usize = 16 + 8 + 8 + MAX_PAYLOAD + 64 + 255;
 const MAX_CLOCK_SKEW_MS: u64 = 10 * 60 * 1_000;
 const MAX_PUBLIC_PEERS: usize = 256;
 const MAX_SEEN_TEXTS: usize = 4_096;
@@ -65,7 +66,7 @@ fn pad(mut bytes: Vec<u8>) -> Vec<u8> {
 
 impl<'a> Packet<'a> {
     fn decode(mut input: &'a [u8], now_ms: u64) -> Option<(Self, &'a [u8; 64])> {
-        if input.len() > MAX_FRAME {
+        if input.len() > MAX_PUBLIC_PACKET_BYTES {
             return None;
         }
         let &[version, kind, _ttl] = take(&mut input)?;

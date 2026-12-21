@@ -38,7 +38,7 @@ The [master PRD](docs/MASTER_PRD_000-003.md) brings the three workstreams into o
 
 | Work | Status |
 |---|---|
-| **Messaging interoperability** · PRD 001 | The opt-in BitChat public adapter exchanges signed public text over a test packet link. The receiver pins session peer keys and drops duplicates. Live BitChat on Bluetooth and external Nostr messaging remain pending. [PRD](docs/INTEROPERABILITY_PRD.md) · [Implementation and audit](docs/INTEROPERABILITY.md) |
+| **Messaging interoperability** · PRD 001 | The opt-in BitChat public adapter exchanges signed text over a test packet link. Android has a bounded packet interface to the adapter. Live Bluetooth integration, the separate key store and external Nostr messaging remain pending. [PRD](docs/INTEROPERABILITY_PRD.md) · [Implementation and audit](docs/INTEROPERABILITY.md) |
 | **Adaptive delivery** · PRD 002 | Offline Only and Battery Saver are on `main`. Queued work can recover after an authenticated route change. Newly queued direct texts retry for up to seven days and can be cancelled from the message menu. Saved offline policy also pauses server discovery. [Adaptive communication](docs/ADAPTIVE_COMMUNICATION.md) · [Outbox capacity](docs/OUTBOX_CAPACITY.md) |
 | **Distributed networking** · PRD 003 | Signed capabilities, pinned HTTPS bootstrap links, independent discovery and controlled relay failover are on `main`. Private relays enforce membership and sign their network ID. The app Private Network profile, public bootstrap discovery and physical-device validation are still open. [PRD](docs/DISTRIBUTED_NETWORK_PRD.md) · [Implementation and test results](docs/DISTRIBUTED_NETWORK.md) |
 

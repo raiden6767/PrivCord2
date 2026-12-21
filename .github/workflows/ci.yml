@@ -101,8 +101,11 @@ jobs:
       - name: Engine crates build for the other declared targets
         if: matrix.os == 'ubuntu-latest'
         run: |
-          export CC_aarch64_linux_android="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          ndk_tools="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$ndk_tools/aarch64-linux-android26-clang"
+          export AR_aarch64_linux_android="$ndk_tools/llvm-ar"
           test -x "$CC_aarch64_linux_android"
+          test -x "$AR_aarch64_linux_android"
           rustup target add aarch64-linux-android x86_64-pc-windows-gnu aarch64-unknown-linux-gnu
           for t in aarch64-linux-android x86_64-pc-windows-gnu aarch64-unknown-linux-gnu; do
             cargo check --locked --target "$t" -p privcord-domain -p privcord-crypto -p privcord-ports -p privcord-engine
