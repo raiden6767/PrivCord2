@@ -143,8 +143,10 @@ const LINK_HANDSHAKE_MS: i64 = 20_000;
 pub const RETRY_AFTER_MS: i64 = 20_000;
 /// Maximum pending recipient deliveries admitted by new sends on this device.
 pub const MAX_OUTBOX_ENTRIES: usize = 4_096;
-/// Automatic retries for a new direct text use one durable seven-day window.
-pub const DIRECT_TEXT_DELIVERY_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+/// Automatic retries for a new text use one durable seven-day window.
+pub const TEXT_DELIVERY_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
+/// Direct text expiry uses the shared text retry window.
+pub const DIRECT_TEXT_DELIVERY_WINDOW_MS: i64 = TEXT_DELIVERY_WINDOW_MS;
 const MAX_TEXT_RETRY_AFTER_MS: i64 = 120_000;
 
 /// Space repeated retries without consuming session entropy.
@@ -1971,7 +1973,7 @@ impl Core {
             recipient: peer.clone(),
             attempts: 0,
             next_try_ms: now,
-            expires_at_ms: Some(now.saturating_add(DIRECT_TEXT_DELIVERY_WINDOW_MS)),
+            expires_at_ms: Some(now.saturating_add(TEXT_DELIVERY_WINDOW_MS)),
         });
         if let Some(entry) = &recipient {
             ops.push(StorageOp::PutOutbox(entry.clone()));
@@ -2277,7 +2279,7 @@ impl Core {
         }
     }
 
-    fn expire_direct_text_deliveries(&mut self, now: i64) {
+    fn expire_text_deliveries(&mut self, now: i64) {
         let expired: BTreeSet<_> = self
             .outbox
             .iter()
@@ -2299,7 +2301,10 @@ impl Core {
             .filter(|(id, _)| {
                 self.messages.meta(id).is_some_and(|row| {
                     row.kind == MessageKind::Text
-                        && matches!(row.conversation, ConversationId::Direct(_))
+                        && matches!(
+                            row.conversation,
+                            ConversationId::Direct(_) | ConversationId::Group(_)
+                        )
                         && matches!(
                             row.delivery_state,
                             DeliveryState::Queued | DeliveryState::Sent
@@ -2336,7 +2341,7 @@ impl Core {
             return;
         }
         let now = self.now();
-        self.expire_direct_text_deliveries(now);
+        self.expire_text_deliveries(now);
         // A wall-clock correction must not strand timers in the future. Keep
         // offer ordering separate: the remote side remembers our last stamp.
         if let Some(previous) = self
@@ -2947,7 +2952,7 @@ impl Core {
                 recipient: r.clone(),
                 attempts: 0,
                 next_try_ms: now,
-                expires_at_ms: None,
+                expires_at_ms: Some(now.saturating_add(TEXT_DELIVERY_WINDOW_MS)),
             })
             .collect();
         let mut ops = vec![StorageOp::InsertMessage(row.clone())];
@@ -3043,9 +3048,8 @@ impl Core {
             .count();
         self.require_outbox_room(additional)?;
         let now = self.now();
-        let expires_at_ms = (row.kind == MessageKind::Text
-            && matches!(row.conversation, ConversationId::Direct(_)))
-        .then(|| now.saturating_add(DIRECT_TEXT_DELIVERY_WINDOW_MS));
+        let expires_at_ms =
+            (row.kind == MessageKind::Text).then(|| now.saturating_add(TEXT_DELIVERY_WINDOW_MS));
         let entries: Vec<OutboxEntry> = recipients
             .iter()
             .map(|r| OutboxEntry {

@@ -1,4 +1,12 @@
 {
+  "group-text-expiry": [
+    {
+      "title": "Group texts stop retrying after seven days",
+      "areas": ["android", "windows", "linux"],
+      "changed": "A newly queued group text stops retrying any unacknowledged recipient after seven days. Its text and existing receipts stay in chat history.",
+      "why": "The outbox releases undelivered entries while you decide whether to send again."
+    }
+  ],
   "push-wake-transport-policy": [
     {
       "title": "Android pauses push wake in offline modes",

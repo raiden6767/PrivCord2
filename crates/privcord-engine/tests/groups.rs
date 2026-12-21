@@ -10,9 +10,10 @@ use privcord_crypto::rng::SeededEntropy;
 use privcord_domain::{
     message::DeliveryState, privacy::ContactTrust, state::ConnectionPath, UserId,
 };
-use privcord_engine::{Core, Ports};
-use privcord_ports::testing::{
-    FakeClock, MemorySecureStore, MemoryStorage, RecordingNotifier, RecordingTransport,
+use privcord_engine::{core::TEXT_DELIVERY_WINDOW_MS, Core, Ports};
+use privcord_ports::{
+    testing::{FakeClock, MemorySecureStore, MemoryStorage, RecordingNotifier, RecordingTransport},
+    Storage,
 };
 use std::sync::Arc;
 
@@ -154,6 +155,67 @@ fn a_group_reaches_members_who_never_met_and_introduces_them() {
         .iter()
         .any(|(u, admin)| *u == a.uid.as_str() && *admin));
     assert_eq!(a.core.snapshot().groups[0].group_id, gid);
+}
+
+#[test]
+fn group_text_expiry_preserves_partial_receipts_across_restart() {
+    let clock = FakeClock::at(1_700_000_000_000);
+    let (mut a, mut b, mut c) = (
+        node("alice", &clock),
+        node("bob", &clock),
+        node("carol", &clock),
+    );
+    befriend(&mut a, &mut b);
+    befriend(&mut a, &mut c);
+    let gid = a
+        .core
+        .create_group("Trip", &[b.uid.clone(), c.uid.clone()])
+        .unwrap();
+    link(&mut [&mut a, &mut b, &mut c], 0, 1);
+    let id = a.core.send_group_message(&gid, "meet at 9", None).unwrap();
+    let deadline = 1_700_000_000_000 + TEXT_DELIVERY_WINDOW_MS;
+    let entries = |node: &Node| {
+        node.storage
+            .outbox()
+            .unwrap()
+            .into_iter()
+            .filter(|row| row.message_id == id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(entries(&a).len(), 2);
+    assert!(entries(&a)
+        .iter()
+        .all(|row| row.expires_at_ms == Some(deadline)));
+    pump(&mut [&mut a, &mut b, &mut c]);
+    assert_eq!(group_texts(&b, &gid), ["meet at 9"]);
+    assert_eq!(entries(&a).len(), 1);
+    assert_eq!(entries(&a)[0].recipient, c.uid);
+
+    clock.advance(TEXT_DELIVERY_WINDOW_MS);
+    let mut a = start("alice-restarted", a.storage, a.secure, clock, false);
+    link(&mut [&mut a, &mut b, &mut c], 0, 2);
+    assert!(group_texts(&c, &gid).is_empty());
+    a.core.tick();
+    assert!(entries(&a).is_empty());
+    assert_eq!(a.core.message_receipts(&id).len(), 1);
+    let row = a
+        .core
+        .snapshot()
+        .messages
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .find(|row| row.message_id == id)
+        .unwrap();
+    assert_eq!(row.delivery_state, DeliveryState::Failed);
+    assert_eq!(row.text, "meet at 9");
+
+    a.core.retry_message(&id).unwrap();
+    assert_eq!(entries(&a).len(), 2);
+    assert!(entries(&a)
+        .iter()
+        .all(|row| { row.expires_at_ms == Some(deadline + TEXT_DELIVERY_WINDOW_MS) }));
+    pump(&mut [&mut a, &mut b, &mut c]);
+    assert_eq!(group_texts(&c, &gid), ["meet at 9"]);
 }
 
 #[test]

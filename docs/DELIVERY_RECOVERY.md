@@ -6,7 +6,9 @@ On an uninterrupted link, the first receipt timeout remains 20 seconds. Repeated
 
 The storage schema and message format are unchanged. Reverting the change restores the fixed text retry interval. The engine repairs outbox deadlines on startup and continues retrying outstanding messages.
 
-Deleting an unsent message already cancels its outbox entry. A regression test checks that the canceled message stays absent when a route returns. This change leaves expiration policy and storage limits for a separate implementation.
+New direct and group texts have a seven-day retry deadline that survives restart and native backup and restore. Group recipients share the same deadline. At expiry, the engine removes unacknowledged deliveries, retains the text and any receipts, and marks the message as failed. A manual retry starts a new seven-day window. The engine limits admission to 4,096 pending recipient deliveries.
+
+The message menu can cancel a queued direct text. The canceled message stays absent when a route returns. Group cancellation and file expiry remain open.
 
 Run the targeted regression tests from the repository root.
 

@@ -17,7 +17,9 @@ use privcord_domain::{
     ConversationId, MessageId, UserId,
 };
 use privcord_engine::{
-    core::{DIRECT_TEXT_DELIVERY_WINDOW_MS, MAX_OUTBOX_ENTRIES, RETRY_AFTER_MS},
+    core::{
+        DIRECT_TEXT_DELIVERY_WINDOW_MS, MAX_OUTBOX_ENTRIES, RETRY_AFTER_MS, TEXT_DELIVERY_WINDOW_MS,
+    },
     Core, EngineEvent, ErrorCode, EventStream, LinkSecurity, Ports,
 };
 use privcord_ports::{
@@ -585,6 +587,38 @@ fn native_backup_keeps_a_direct_text_delivery_deadline() {
     restored.core.tick();
     assert_eq!(status(&restored, &id), DeliveryState::Failed);
     assert!(restored.storage.outbox().unwrap().is_empty());
+}
+
+#[test]
+fn native_backup_keeps_group_text_delivery_deadlines() {
+    let (mut a, _, _, bu) = pair();
+    let group = a.core.create_group("Trip", &[bu.clone()]).unwrap();
+    let id = a
+        .core
+        .send_group_message(&group, "group reminder", None)
+        .unwrap();
+    let deadline = a.clock.now_ms() + TEXT_DELIVERY_WINDOW_MS;
+    let backup = a.core.export_backup("a test backup passphrase").unwrap();
+    a.clock.advance(TEXT_DELIVERY_WINDOW_MS);
+    let mut restored = boot(
+        "restored",
+        MemoryStorage::new(),
+        MemorySecureStore::new(),
+        a.clock,
+    );
+    restored.core.recover_identity(&a.phrase, "").unwrap();
+    restored
+        .core
+        .import_backup(&backup, "a test backup passphrase")
+        .unwrap();
+    let pending = restored.storage.outbox().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].message_id, id);
+    assert_eq!(pending[0].recipient, bu);
+    assert_eq!(pending[0].expires_at_ms, Some(deadline));
+    restored.core.tick();
+    assert!(restored.storage.outbox().unwrap().is_empty());
+    assert_eq!(status(&restored, &id), DeliveryState::Failed);
 }
 
 #[test]

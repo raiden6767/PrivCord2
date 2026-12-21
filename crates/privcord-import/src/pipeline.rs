@@ -258,7 +258,9 @@ pub fn import(
             message.text = format!("Attachment unavailable: {}", message.text);
         }
         let expires_at_ms = match &conversation {
-            ConversationId::Direct(_) if message.kind == MessageKind::Text => {
+            ConversationId::Direct(_) | ConversationId::Group(_)
+                if message.kind == MessageKind::Text =>
+            {
                 m.delivery_expires_at_ms
             }
             _ => None,
