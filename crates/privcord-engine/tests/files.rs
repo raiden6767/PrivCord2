@@ -10,7 +10,7 @@ use privcord_crypto::rng::SeededEntropy;
 use privcord_domain::{
     message::DeliveryState, privacy::ContactTrust, state::ConnectionPath, UserId,
 };
-use privcord_engine::{Core, FileBody, Ports};
+use privcord_engine::{core::FILE_DELIVERY_WINDOW_MS, Core, FileBody, Ports};
 use privcord_ports::testing::{
     FakeClock, MemorySecureStore, MemoryStorage, RecordingNotifier, RecordingTransport,
 };
@@ -441,6 +441,107 @@ fn a_transfer_cut_short_resumes_from_the_checkpoint_after_a_restart() {
     assert_eq!(state_of(&a, &id), DeliveryState::Delivered);
     // Only what followed the checkpoint at chunk 64 went again (66 of 130), not the whole file.
     assert!((60..=70).contains(&resent), "resent {resent} chunks");
+}
+
+#[test]
+fn a_file_stops_sending_after_expiry_even_if_cleanup_cannot_be_saved() {
+    use privcord_domain::limits::{FILE_CHUNK_BYTES, FILE_WINDOW_CHUNKS};
+    use privcord_ports::Storage;
+
+    let clock = FakeClock::at(1_700_000_000_000);
+    let (mut a, mut b) = (node("alice", &clock), node("bob", &clock));
+    befriend(&mut a, &mut b);
+    link(&mut [&mut a, &mut b], 0, 1);
+    let data = sample(FILE_CHUNK_BYTES * (FILE_WINDOW_CHUNKS + 2));
+    let id = a
+        .core
+        .send_file(
+            &b.uid,
+            "stalled.bin",
+            "application/octet-stream",
+            data.clone(),
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        a.storage.outbox().unwrap()[0].expires_at_ms,
+        Some(1_700_000_000_000 + FILE_DELIVERY_WINDOW_MS)
+    );
+    for (_, offer) in a.transport.drain() {
+        b.core.frame_received(&a.uid, &offer);
+    }
+    for (_, have) in b.transport.drain() {
+        a.core.frame_received(&b.uid, &have);
+    }
+    for (_, chunk) in a.transport.drain() {
+        b.core.frame_received(&a.uid, &chunk);
+    }
+    let acknowledgements = b.transport.drain();
+    assert!(!acknowledgements.is_empty());
+    assert!(file_of(&b, &id).is_none());
+
+    clock.advance(FILE_DELIVERY_WINDOW_MS);
+    for (_, ack) in acknowledgements {
+        a.core.frame_received(&b.uid, &ack);
+    }
+    assert!(a.transport.drain().is_empty());
+    a.storage.fail_next_applies(1);
+    a.core.tick();
+    assert_eq!(a.storage.outbox().unwrap().len(), 1);
+    assert_eq!(state_of(&a, &id), DeliveryState::Sent);
+    a.core.tick();
+    assert!(a.storage.outbox().unwrap().is_empty());
+    assert_eq!(state_of(&a, &id), DeliveryState::Failed);
+    assert_eq!(file_of(&a, &id).unwrap().bytes, data);
+
+    link(&mut [&mut a, &mut b], 0, 1);
+    a.core.retry_message(&id).unwrap();
+    assert_eq!(
+        a.storage.outbox().unwrap()[0].expires_at_ms,
+        Some(1_700_000_000_000 + 2 * FILE_DELIVERY_WINDOW_MS)
+    );
+    pump(&mut [&mut a, &mut b]);
+    assert_eq!(file_of(&b, &id).unwrap().bytes, data);
+    assert_eq!(state_of(&a, &id), DeliveryState::Delivered);
+}
+
+#[test]
+fn a_group_file_deadline_survives_restart_and_preserves_partial_delivery() {
+    use privcord_ports::Storage;
+
+    let clock = FakeClock::at(1_700_000_000_000);
+    let (mut a, mut b, mut c) = (
+        node("alice", &clock),
+        node("bob", &clock),
+        node("carol", &clock),
+    );
+    befriend(&mut a, &mut b);
+    befriend(&mut a, &mut c);
+    let group = a
+        .core
+        .create_group("Trip", &[b.uid.clone(), c.uid.clone()])
+        .unwrap();
+    link(&mut [&mut a, &mut b, &mut c], 0, 1);
+    let data = sample(20_000);
+    let id = a
+        .core
+        .send_group_file(&group, "map.png", "image/png", data.clone(), None)
+        .unwrap();
+    pump(&mut [&mut a, &mut b, &mut c]);
+    assert_eq!(file_of(&b, &id).unwrap().bytes, data);
+    assert_eq!(a.storage.outbox().unwrap()[0].recipient, c.uid);
+
+    clock.advance(FILE_DELIVERY_WINDOW_MS);
+    let mut a = start("alice-restarted", a.storage, a.secure, clock, false);
+    link(&mut [&mut a, &mut b, &mut c], 0, 2);
+    assert!(file_of(&c, &id).is_none());
+    a.core.tick();
+    pump(&mut [&mut a, &mut b, &mut c]);
+    assert!(file_of(&c, &id).is_none());
+    assert!(a.storage.outbox().unwrap().is_empty());
+    assert_eq!(state_of(&a, &id), DeliveryState::Failed);
+    assert_eq!(a.core.message_receipts(&id).len(), 1);
+    assert_eq!(file_of(&a, &id).unwrap().bytes, data);
 }
 
 #[test]

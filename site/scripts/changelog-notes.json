@@ -1,4 +1,12 @@
 {
+  "queued-file-expiry": [
+    {
+      "title": "Queued files stop retrying after seven days",
+      "areas": ["android", "windows", "linux"],
+      "changed": "A file that remains unacknowledged stops transferring when its delivery window ends. The sender keeps the file and can retry.",
+      "why": "Old sends release their queue entries without removing the sender’s attachment."
+    }
+  ],
   "queued-group-text-cancel": [
     {
       "title": "Cancel a queued group text",

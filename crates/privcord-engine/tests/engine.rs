@@ -626,6 +626,42 @@ fn native_backup_keeps_group_text_delivery_deadlines() {
 }
 
 #[test]
+fn native_backup_keeps_a_file_delivery_deadline_and_attachment() {
+    let (mut a, _, _, bu) = pair();
+    let id = a
+        .core
+        .send_file(
+            &bu,
+            "note.txt",
+            "text/plain",
+            b"file to keep".to_vec(),
+            None,
+        )
+        .unwrap();
+    let deadline = a.storage.outbox().unwrap()[0].expires_at_ms.unwrap();
+    let backup = a.core.export_backup("a test backup passphrase").unwrap();
+    let mut restored = boot(
+        "restored",
+        MemoryStorage::new(),
+        MemorySecureStore::new(),
+        a.clock,
+    );
+    restored.core.recover_identity(&a.phrase, "").unwrap();
+    restored
+        .core
+        .import_backup(&backup, "a test backup passphrase")
+        .unwrap();
+    let pending = restored.storage.outbox().unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].message_id, id);
+    assert_eq!(pending[0].expires_at_ms, Some(deadline));
+    assert_eq!(
+        restored.core.file(&id).unwrap().unwrap().bytes,
+        b"file to keep"
+    );
+}
+
+#[test]
 fn unanswered_text_retries_back_off_without_blocking_new_messages() {
     let (mut a, mut b, au, bu) = pair();
     connect(&mut a, &mut b, &au, &bu);

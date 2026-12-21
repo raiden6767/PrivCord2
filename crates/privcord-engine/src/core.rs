@@ -147,6 +147,8 @@ pub const MAX_OUTBOX_ENTRIES: usize = 4_096;
 pub const TEXT_DELIVERY_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 /// Direct text expiry uses the shared text retry window.
 pub const DIRECT_TEXT_DELIVERY_WINDOW_MS: i64 = TEXT_DELIVERY_WINDOW_MS;
+/// A queued file may resume or retry for up to seven days.
+pub const FILE_DELIVERY_WINDOW_MS: i64 = 7 * 24 * 60 * 60 * 1_000;
 const MAX_TEXT_RETRY_AFTER_MS: i64 = 120_000;
 
 /// Space repeated retries without consuming session entropy.
@@ -2285,7 +2287,7 @@ impl Core {
         }
     }
 
-    fn expire_text_deliveries(&mut self, now: i64) {
+    fn expire_deliveries(&mut self, now: i64) {
         let expired: BTreeSet<_> = self
             .outbox
             .iter()
@@ -2306,15 +2308,13 @@ impl Core {
             .iter()
             .filter(|(id, _)| {
                 self.messages.meta(id).is_some_and(|row| {
-                    row.kind == MessageKind::Text
-                        && matches!(
-                            row.conversation,
-                            ConversationId::Direct(_) | ConversationId::Group(_)
-                        )
-                        && matches!(
-                            row.delivery_state,
-                            DeliveryState::Queued | DeliveryState::Sent
-                        )
+                    matches!(
+                        row.conversation,
+                        ConversationId::Direct(_) | ConversationId::Group(_)
+                    ) && matches!(
+                        row.delivery_state,
+                        DeliveryState::Queued | DeliveryState::Sent
+                    )
                 })
             })
             .map(|(id, _)| id.clone())
@@ -2347,7 +2347,7 @@ impl Core {
             return;
         }
         let now = self.now();
-        self.expire_text_deliveries(now);
+        self.expire_deliveries(now);
         // A wall-clock correction must not strand timers in the future. Keep
         // offer ordering separate: the remote side remembers our last stamp.
         if let Some(previous) = self
@@ -3055,8 +3055,10 @@ impl Core {
             .count();
         self.require_outbox_room(additional)?;
         let now = self.now();
-        let expires_at_ms =
-            (row.kind == MessageKind::Text).then(|| now.saturating_add(TEXT_DELIVERY_WINDOW_MS));
+        let expires_at_ms = match row.kind {
+            MessageKind::Text => Some(now.saturating_add(TEXT_DELIVERY_WINDOW_MS)),
+            MessageKind::File => Some(now.saturating_add(FILE_DELIVERY_WINDOW_MS)),
+        };
         let entries: Vec<OutboxEntry> = recipients
             .iter()
             .map(|r| OutboxEntry {
@@ -3304,7 +3306,7 @@ impl Core {
                 recipient: r.clone(),
                 attempts: 0,
                 next_try_ms: now,
-                expires_at_ms: None,
+                expires_at_ms: Some(now.saturating_add(FILE_DELIVERY_WINDOW_MS)),
                 can_cancel_group_send: false,
             })
             .collect();
