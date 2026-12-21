@@ -520,11 +520,11 @@ fun ChatScreen(
                 onRetry = onRetry,
                 onReply = { replyingTo = it },
                 onDelete = onDeleteMessage,
-                onCancelQueued = if (queueChatTool != null && !isSelf) { id ->
+                onCancelQueued = if (queueChatTool != null && !isSelf && channel == null) { id ->
                     queueChatTool("cancel_queued_send", id, "") { result ->
                         val message = when {
                             result.isFailure -> "Could not cancel the send. Try again."
-                            result.getOrNull() != "true" -> "That message is no longer queued."
+                            result.getOrNull() != "true" -> "That send can no longer be cancelled."
                             else -> null
                         }
                         if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
@@ -1090,7 +1090,7 @@ private fun MessageBubble(
                     text = { Text("Delivery details") },
                     onClick = { menuOpen = false; onDetails(message) },
                 )
-                if (onCancelQueued != null && own && !isGroup && !message.deleted &&
+                if (onCancelQueued != null && own && !message.deleted &&
                     message.type == MessageType.TEXT && message.deliveryState == DeliveryState.QUEUED
                 ) DropdownMenuItem(
                     text = { Text("Cancel and remove queued send") },

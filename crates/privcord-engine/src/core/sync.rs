@@ -643,6 +643,7 @@ impl Core {
                         recipient: p.clone(),
                         attempts: 0,
                         next_try_ms: now,
+                        can_cancel_group_send: false,
                         expires_at_ms: by_device
                             .get(m.message.message_id.as_str())
                             .copied()

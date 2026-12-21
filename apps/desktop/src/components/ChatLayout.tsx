@@ -774,10 +774,10 @@ export function ChatLayout({
               onRetry={(id) => void engine?.retry(id)}
               onReact={(id, emoji) => engine?.react(id, emoji)}
               onDelete={(id, everyone) => engine?.deleteMessage(id, everyone)}
-              onCancelQueued={engine?.chatTool && !isSelf ? (id) => {
+              onCancelQueued={engine?.chatTool && !isSelf && channel === null ? (id) => {
                 setCancelError(null);
                 void engine.chatTool?.<boolean>('cancel_queued_send', id).then((cancelled) => {
-                  if (!cancelled) setCancelError({ chat: selected, message: 'That message is no longer queued.' });
+                  if (!cancelled) setCancelError({ chat: selected, message: 'That send can no longer be cancelled.' });
                 }, () => setCancelError({ chat: selected, message: 'Could not cancel the send. Try again.' }));
               } : undefined}
               showDelivery={!isSelf}

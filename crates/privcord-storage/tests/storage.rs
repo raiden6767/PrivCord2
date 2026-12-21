@@ -43,6 +43,7 @@ fn outbox(id: &str) -> OutboxEntry {
         attempts: 0,
         next_try_ms: 5,
         expires_at_ms: Some(100),
+        can_cancel_group_send: true,
     }
 }
 
@@ -332,6 +333,7 @@ fn a_version_1_database_with_real_content_upgrades_to_the_current_schema_losing_
         assert_eq!((version, rows), (1, 2));
     }
     // Everything is still there.
+    assert!(!db.outbox().unwrap()[0].can_cancel_group_send);
     let messages = db.messages().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].message.text, "hello \u{1F600} from v1");

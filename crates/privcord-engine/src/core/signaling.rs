@@ -912,8 +912,14 @@ impl Core {
                     .map(|f| json!({ "t": "frame", "f": f }))
                     .collect()
             };
-            let mut sent = true;
             let targets = self.addresses_of(&entry.recipient);
+            if targets.is_empty()
+                || (entry.can_cancel_group_send
+                    && self.begin_group_dispatch(&entry.message_id).is_err())
+            {
+                continue;
+            }
+            let mut sent = true;
             'payloads: for payload in payloads {
                 for target in &targets {
                     let Ok(blob) = self.seal_to(target, &payload) else {
@@ -1054,10 +1060,17 @@ impl Core {
             let was_queued = row.message.delivery_state == DeliveryState::Queued;
             let key = (entry.message_id.clone(), entry.recipient.clone());
             let tries = self.sealed.relayed.get(&key).map_or(0, |(_, t)| *t);
+            let targets = self.addresses_of(&entry.recipient);
+            if targets.is_empty()
+                || (entry.can_cancel_group_send
+                    && self.begin_group_dispatch(&entry.message_id).is_err())
+            {
+                continue;
+            }
             let kept = self.sealed.relayed.insert(key.clone(), (now, tries + 1));
             // A copy for each of their devices: the first receipt from any of them counts.
             let mut put = false;
-            for addr in self.addresses_of(&entry.recipient) {
+            for addr in targets {
                 put |= self.put_sealed(&addr, &payload, PutKind::Msg, ttl).is_ok();
             }
             self.diag(

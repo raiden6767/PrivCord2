@@ -26,7 +26,7 @@ use std::{
 };
 
 /// The newest schema this build understands.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 /// Each entry takes the database from version `index` to `index + 1`.
 const MIGRATIONS: &[&str] = &[
@@ -102,6 +102,7 @@ const MIGRATIONS: &[&str] = &[
     );
     ALTER TABLE files ADD COLUMN size INTEGER;",
     "ALTER TABLE outbox ADD COLUMN expires_at_ms INTEGER;",
+    "ALTER TABLE outbox ADD COLUMN can_cancel_group_send INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// Bytes in one row of `file_chunks`.
@@ -764,10 +765,10 @@ fn apply_op(tx: &rusqlite::Transaction<'_>, op: &StorageOp) -> Result<(), Storag
         StorageOp::PutOutbox(e) => {
             // The foreign key makes an entry for an unknown message fail, rolling back the whole batch.
             tx.prepare_cached(
-                "INSERT INTO outbox (message_id, recipient, attempts, next_try_ms, expires_at_ms) VALUES (?1,?2,?3,?4,?5)
-                 ON CONFLICT(message_id, recipient) DO UPDATE SET attempts=?3, next_try_ms=?4, expires_at_ms=?5",
+                "INSERT INTO outbox (message_id, recipient, attempts, next_try_ms, expires_at_ms, can_cancel_group_send) VALUES (?1,?2,?3,?4,?5,?6)
+                 ON CONFLICT(message_id, recipient) DO UPDATE SET attempts=?3, next_try_ms=?4, expires_at_ms=?5, can_cancel_group_send=?6",
             )
-            .and_then(|mut s| s.execute(params![e.message_id.as_str(), e.recipient.as_str(), e.attempts, e.next_try_ms, e.expires_at_ms]))
+            .and_then(|mut s| s.execute(params![e.message_id.as_str(), e.recipient.as_str(), e.attempts, e.next_try_ms, e.expires_at_ms, e.can_cancel_group_send]))
             .map_err(rej)?;
         }
         StorageOp::RemoveOutbox {
@@ -1099,7 +1100,7 @@ impl Storage for SqliteStorage {
 
     fn outbox(&self) -> Result<Vec<OutboxEntry>, StorageError> {
         let conn = self.lock();
-        let mut stmt = conn.prepare_cached("SELECT message_id, recipient, attempts, next_try_ms, expires_at_ms FROM outbox ORDER BY next_try_ms, message_id").map_err(unavailable)?;
+        let mut stmt = conn.prepare_cached("SELECT message_id, recipient, attempts, next_try_ms, expires_at_ms, can_cancel_group_send FROM outbox ORDER BY next_try_ms, message_id").map_err(unavailable)?;
         let rows = stmt
             .query_map([], |r| {
                 Ok((
@@ -1108,12 +1109,13 @@ impl Storage for SqliteStorage {
                     r.get::<_, u32>(2)?,
                     r.get::<_, i64>(3)?,
                     r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, bool>(5)?,
                 ))
             })
             .map_err(unavailable)?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, recipient, attempts, next, expires_at_ms) =
+            let (id, recipient, attempts, next, expires_at_ms, can_cancel_group_send) =
                 row.map_err(|_| StorageError::Corrupt)?;
             out.push(OutboxEntry {
                 message_id: MessageId::new(id).map_err(|_| StorageError::Corrupt)?,
@@ -1121,6 +1123,7 @@ impl Storage for SqliteStorage {
                 attempts,
                 next_try_ms: next,
                 expires_at_ms,
+                can_cancel_group_send,
             });
         }
         Ok(out)

@@ -306,6 +306,7 @@ pub fn import(
                         attempts: *attempts,
                         next_try_ms: now_ms,
                         expires_at_ms,
+                        can_cancel_group_send: false,
                     }));
                     report.outbox += 1;
                 }

@@ -92,21 +92,56 @@ impl Core {
         Ok(())
     }
 
-    /// Stop a queued direct text and remove it from this account's history.
+    /// Persist the start of group delivery before any route can hand off the text.
+    pub(super) fn begin_group_dispatch(&mut self, id: &MessageId) -> Result<(), ErrorCode> {
+        let waiting = |entry: &privcord_ports::OutboxEntry| {
+            &entry.message_id == id && entry.can_cancel_group_send
+        };
+        let ops: Vec<_> = self
+            .outbox
+            .iter()
+            .filter(|entry| waiting(entry))
+            .map(|entry| {
+                StorageOp::PutOutbox(privcord_ports::OutboxEntry {
+                    can_cancel_group_send: false,
+                    ..entry.clone()
+                })
+            })
+            .collect();
+        if !ops.is_empty() {
+            self.ports.storage.apply(&ops)?;
+            for entry in self.outbox.iter_mut().filter(|entry| waiting(entry)) {
+                entry.can_cancel_group_send = false;
+            }
+        }
+        Ok(())
+    }
+
+    /// Stop a queued text and remove it from this account's history.
     pub fn cancel_queued_send(&mut self, id: &MessageId) -> Result<bool, ErrorCode> {
         self.require_live()?;
         let own = self.uid.as_ref().ok_or(ErrorCode::NoIdentity)?;
-        let queued = self.messages.meta(id).is_some_and(|row| {
-            &row.sender_id == own
-                && row.kind == MessageKind::Text
-                && row.delivery_state == DeliveryState::Queued
-                && matches!(row.conversation, ConversationId::Direct(_))
-                && self
-                    .outbox
-                    .iter()
-                    .any(|entry| &entry.message_id == id && entry.attempts == 0)
-        });
-        if !queued {
+        let Some(row) = self.messages.meta(id) else {
+            return Ok(false);
+        };
+        if &row.sender_id != own
+            || row.kind != MessageKind::Text
+            || row.delivery_state != DeliveryState::Queued
+        {
+            return Ok(false);
+        }
+        let mut pending = self.outbox.iter().filter(|entry| &entry.message_id == id);
+        let cancellable = match &row.conversation {
+            ConversationId::Direct(_) => pending.any(|entry| entry.attempts == 0),
+            ConversationId::Group(_) => {
+                let eligible = |entry: &privcord_ports::OutboxEntry| {
+                    entry.can_cancel_group_send && entry.attempts == 0
+                };
+                pending.next().is_some_and(eligible) && pending.all(eligible)
+            }
+            ConversationId::Channel(_) => false,
+        };
+        if !cancellable {
             return Ok(false);
         }
         self.delete_here(std::slice::from_ref(id))?;

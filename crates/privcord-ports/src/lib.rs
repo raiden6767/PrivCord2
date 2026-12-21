@@ -113,6 +113,9 @@ pub struct OutboxEntry {
     /// A wall-clock deadline for automatic delivery. Legacy entries can be undated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at_ms: Option<i64>,
+    /// A new group text may be cancelled until its first dispatch is attempted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_cancel_group_send: bool,
 }
 
 impl OutboxEntry {

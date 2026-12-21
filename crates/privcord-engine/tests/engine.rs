@@ -350,6 +350,7 @@ fn outbox_capacity_keeps_pending_work_intact_and_admits_a_group_atomically() {
             attempts: 0,
             next_try_ms: now,
             expires_at_ms: None,
+            can_cancel_group_send: false,
         }));
     }
     a.storage.apply(&ops).unwrap();

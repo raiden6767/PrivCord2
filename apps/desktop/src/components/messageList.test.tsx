@@ -8,7 +8,7 @@ import type { UiMessage } from '../lib/chatTypes';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it('offers cancellation only for a queued direct text and passes its message ID', async () => {
+it.each([false, true])('passes the message ID when cancelling a queued text (group %s)', async (isGroup) => {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const root = createRoot(host);
@@ -16,7 +16,7 @@ it('offers cancellation only for a queued direct text and passes its message ID'
   const queued = message('queued', 'me', 'still waiting', true, { deliveryState: 'QUEUED' });
   const sent = message('sent', 'me', 'already sent', true, { deliveryState: 'SENT' });
   await act(async () => root.render(
-    <MessageList convId="ann" messages={[queued, sent]} isGroup={false} empty="" onRetry={() => undefined}
+    <MessageList convId="ann" messages={[queued, sent]} isGroup={isGroup} empty="" onRetry={() => undefined}
       onReply={() => undefined} loadFile={async () => null} onCancelQueued={cancel} />,
   ));
   const menus = host.querySelectorAll<HTMLButtonElement>('[aria-label="More actions"]');

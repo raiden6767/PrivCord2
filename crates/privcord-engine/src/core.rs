@@ -1974,6 +1974,7 @@ impl Core {
             attempts: 0,
             next_try_ms: now,
             expires_at_ms: Some(now.saturating_add(TEXT_DELIVERY_WINDOW_MS)),
+            can_cancel_group_send: false,
         });
         if let Some(entry) = &recipient {
             ops.push(StorageOp::PutOutbox(entry.clone()));
@@ -2085,6 +2086,10 @@ impl Core {
                 text_retry_delay(&entry)
             };
             let attempts = entry.attempts.saturating_add(1);
+            if entry.can_cancel_group_send && self.begin_group_dispatch(&entry.message_id).is_err()
+            {
+                return;
+            }
             let all_sent = frames.iter().all(|f| self.send_secure(peer, f));
             if !all_sent {
                 self.diag(
@@ -2108,6 +2113,7 @@ impl Core {
             let next = OutboxEntry {
                 attempts,
                 next_try_ms: now.saturating_add(wait),
+                can_cancel_group_send: false,
                 ..entry.clone()
             };
             let mut ops = vec![StorageOp::PutOutbox(next.clone())];
@@ -2953,6 +2959,7 @@ impl Core {
                 attempts: 0,
                 next_try_ms: now,
                 expires_at_ms: Some(now.saturating_add(TEXT_DELIVERY_WINDOW_MS)),
+                can_cancel_group_send: true,
             })
             .collect();
         let mut ops = vec![StorageOp::InsertMessage(row.clone())];
@@ -3058,6 +3065,7 @@ impl Core {
                 attempts: 0,
                 next_try_ms: now,
                 expires_at_ms,
+                can_cancel_group_send: false,
             })
             .collect();
         // Nobody else left in the group: nothing will acknowledge it, so it must not go back to "waiting to send".
@@ -3297,6 +3305,7 @@ impl Core {
                 attempts: 0,
                 next_try_ms: now,
                 expires_at_ms: None,
+                can_cancel_group_send: false,
             })
             .collect();
         let mut ops = vec![

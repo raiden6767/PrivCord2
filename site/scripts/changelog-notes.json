@@ -1,4 +1,12 @@
 {
+  "queued-group-text-cancel": [
+    {
+      "title": "Cancel a queued group text",
+      "areas": ["android", "windows", "linux"],
+      "changed": "The message menu can remove a new group text and all its queued deliveries before dispatch begins.",
+      "why": "You can take back a queued group text while it is still on your device."
+    }
+  ],
   "group-text-expiry": [
     {
       "title": "Group texts stop retrying after seven days",

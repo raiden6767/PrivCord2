@@ -809,7 +809,7 @@ export function MessageList({
                           Delivery details
                         </button>
                       ) : null}
-                      {onCancelQueued && own && !isGroup && !message.deleted &&
+                      {onCancelQueued && own && !message.deleted &&
                         message.type === 'text' && message.deliveryState === 'QUEUED' ? (
                         <button type="button" role="menuitem" onClick={() => { onCancelQueued(message.messageId); setMenuFor(null); }}>
                           Cancel and remove queued send

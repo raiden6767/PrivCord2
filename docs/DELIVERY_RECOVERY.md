@@ -8,7 +8,7 @@ The storage schema and message format are unchanged. Reverting the change restor
 
 New direct and group texts have a seven-day retry deadline that survives restart and native backup and restore. Group recipients share the same deadline. At expiry, the engine removes unacknowledged deliveries, retains the text and any receipts, and marks the message as failed. A manual retry starts a new seven-day window. The engine limits admission to 4,096 pending recipient deliveries.
 
-The message menu can cancel a queued direct text. The canceled message stays absent when a route returns. Group cancellation and file expiry remain open.
+The message menu can cancel a queued direct text or a new group text before the first dispatch attempt. Group cancellation removes the local message and all of its recipient entries in one transaction. The engine saves the start of dispatch before sending over a direct link, relay, or group member, so restarting cannot reopen cancellation. The storage update advances the database to schema version 7. Group texts restored from backups and entries migrated from older databases remain ineligible for cancellation. File expiry and cancellation remain open.
 
 Run the targeted regression tests from the repository root.
 
