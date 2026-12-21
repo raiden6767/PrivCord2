@@ -6,6 +6,7 @@
  * Same job as `RustChatEngine` on Android.
  */
 import {
+  allowsBluetoothTransport,
   allowsInternetTransport,
   MAX_DIRECT_FILE_BYTES,
   MAX_FILE_BYTES,
@@ -1072,14 +1073,14 @@ export class HostedChatEngine implements ChatEngineApi {
 
   async bluetoothAvailable(): Promise<boolean> {
     const network = this.deps.network();
-    if (network.transportMode === 'INTERNET_ONLY') return false;
+    if (!allowsBluetoothTransport(network.transportMode)) return false;
     return (await this.runtime?.bluetoothAvailable()) ?? false;
   }
 
   async connectBluetooth(uid: string): Promise<void> {
     const network = this.deps.network();
-    if (network.transportMode === 'INTERNET_ONLY') {
-      throw new Error('Connection mode is set to Internet only.');
+    if (!allowsBluetoothTransport(network.transportMode)) {
+      throw new Error('Bluetooth is disabled by the current connection settings.');
     }
     if (!this.runtime) throw new Error('The engine is not ready yet.');
     if (!this.state.contacts.some((c) => c.uid === uid)) throw new Error('Add your friend first.');

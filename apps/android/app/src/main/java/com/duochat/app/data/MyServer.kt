@@ -318,6 +318,7 @@ object MyServer {
 
     /** The saved settings with what the servers offer laid over them. */
     fun overlay(net: NetworkConfig, servers: List<Pair<SavedServer, ServerInfo?>>, now: Long = System.currentTimeMillis()): NetworkConfig {
+        if (net.transportMode == TransportMode.PRIVATE_NETWORK) return net
         if (servers.isEmpty()) return net
         val stun = net.stun.toMutableList()
         val turn = net.turn.toMutableList()

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_NETWORK_CONFIG,
+  allowsAutomaticBluetooth,
+  allowsBluetoothTransport,
+  allowsInternetTransport,
   classifyPath,
   decodeBlob,
   validateBlob,
@@ -188,6 +191,24 @@ describe('network config', () => {
       expect(config).toMatchObject({ transportMode: 'BLUETOOTH_ONLY', bluetooth: false });
       expect(iceServersFor(config)).toEqual([]);
     }
+  });
+
+  it('blocks unscoped routes and strips copied public settings in private network mode', () => {
+    const input = { ...DEFAULT_NETWORK_CONFIG, transportMode: 'PRIVATE_NETWORK' as const,
+      turn: [{ urls: ['turn:public.example'], username: 'u', credential: 'p' }], torMode: true };
+    const wire = JSON.parse(serializeNetworkConfig(input));
+    expect(wire).toMatchObject({
+      transportMode: 'BLUETOOTH_ONLY', transportPolicy: { version: 1, mode: 'PRIVATE_NETWORK' },
+      stun: [], turn: [], signaling: [], bluetooth: false, builtinTurn: false, storeForward: false,
+    });
+    expect(wire).not.toHaveProperty('torMode');
+    const config = parseNetworkConfig(JSON.stringify({ ...input, transportPolicy: wire.transportPolicy }));
+    expect(config).toEqual(parseNetworkConfig(JSON.stringify(wire)));
+    expect(config.transportMode).toBe('PRIVATE_NETWORK');
+    expect(allowsInternetTransport(config.transportMode)).toBe(false);
+    expect(allowsBluetoothTransport(config.transportMode)).toBe(false);
+    expect(allowsAutomaticBluetooth(config.transportMode)).toBe(false);
+    expect(iceServersFor(config, input.turn[0])).toEqual([]);
   });
 
   it('writes a restrictive legacy transport mode alongside versioned offline settings', () => {

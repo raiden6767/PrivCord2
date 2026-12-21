@@ -44,7 +44,6 @@ import com.duochat.app.ble.AndroidBleEnvironment
 import com.duochat.app.ble.BleAvailability
 import com.duochat.app.ble.BlePermissions
 import com.duochat.app.data.EnginePhase
-import com.duochat.app.data.TransportMode
 import com.duochat.app.ui.AddFriendScreen
 import com.duochat.app.ui.AppViewModel
 import com.duochat.app.ui.ChatScreen
@@ -523,8 +522,8 @@ private fun RootScreen(viewModel: AppViewModel) {
                                     onCancelAttach = viewModel::cancelAttach,
                                     onAttachErrorShown = viewModel::attachErrorShown,
                                     onConnectBluetooth = {
-                                        if (settings.network.transportMode == TransportMode.INTERNET_ONLY) {
-                                            bluetoothNotice("Connection mode is set to Internet only.")
+                                        if (!settings.network.transportMode.allowsBluetooth) {
+                                            bluetoothNotice("Bluetooth is disabled by the current connection settings.")
                                         } else if (pendingBluetoothChat == null) {
                                             if (AndroidBleEnvironment(context).availability() == BleAvailability.NEEDS_PERMISSION) {
                                                 pendingBluetoothChat = openChatId

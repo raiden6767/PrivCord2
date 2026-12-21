@@ -78,6 +78,7 @@ export function loadNetworkConfig(useSavedServers = true): NetworkConfig {
   } catch {
     config = { ...structuredClone(DEFAULT_NETWORK_CONFIG), transportMode: 'BLUETOOTH_ONLY', bluetooth: false };
   }
+  if (config.transportMode === 'PRIVATE_NETWORK') return config;
   const servers = known();
   config = overlay(config, useSavedServers ? servers : servers.filter(({ saved }) => !saved.key));
   return torActive ? { ...config, torMode: true } : config;

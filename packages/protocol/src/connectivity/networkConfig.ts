@@ -1,13 +1,17 @@
 import { DEFAULT_STUN_URLS } from '../constants';
 
-export type TransportMode = 'AUTOMATIC' | 'BLUETOOTH_ONLY' | 'OFFLINE_ONLY' | 'INTERNET_ONLY' | 'BATTERY_SAVER';
+export type TransportMode = 'AUTOMATIC' | 'BLUETOOTH_ONLY' | 'OFFLINE_ONLY' | 'INTERNET_ONLY' | 'BATTERY_SAVER' | 'PRIVATE_NETWORK';
 
 export function allowsInternetTransport(mode: TransportMode | undefined): boolean {
-  return mode !== 'BLUETOOTH_ONLY' && mode !== 'OFFLINE_ONLY';
+  return mode !== 'BLUETOOTH_ONLY' && mode !== 'OFFLINE_ONLY' && mode !== 'PRIVATE_NETWORK';
+}
+
+export function allowsBluetoothTransport(mode: TransportMode | undefined): boolean {
+  return mode !== 'INTERNET_ONLY' && mode !== 'PRIVATE_NETWORK';
 }
 
 export function allowsAutomaticBluetooth(mode: TransportMode | undefined): boolean {
-  return mode !== 'INTERNET_ONLY' && mode !== 'BATTERY_SAVER';
+  return allowsBluetoothTransport(mode) && mode !== 'BATTERY_SAVER';
 }
 
 export interface TurnServer {
@@ -68,9 +72,23 @@ export function isIceUrl(value: string, schemes: string[]): boolean {
   return m !== null && schemes.includes(m[1]!.toLowerCase());
 }
 
+function unprovisionedPrivateNetwork(): NetworkConfig {
+  return {
+    stun: [], turn: [], signaling: [], storeForward: false, forceRelay: false,
+    bluetooth: false, builtinTurn: false, transportMode: 'PRIVATE_NETWORK',
+  };
+}
+
 /** Older clients understand the restrictive top-level mode even when they ignore the new policy. */
 export function serializeNetworkConfig(config: NetworkConfig): string {
   const mode = config.transportMode;
+  if (mode === 'PRIVATE_NETWORK') {
+    return JSON.stringify({
+      ...unprovisionedPrivateNetwork(),
+      transportMode: 'BLUETOOTH_ONLY',
+      transportPolicy: { version: 1, mode },
+    });
+  }
   if (mode === 'OFFLINE_ONLY' || mode === 'BATTERY_SAVER') {
     return JSON.stringify({
       ...config,
@@ -93,6 +111,9 @@ export function parseNetworkConfig(raw: string | null | undefined): NetworkConfi
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return restricted();
   const p = parsed as Record<string, unknown>;
+  const policy = p.transportPolicy as { version?: unknown; mode?: unknown } | null | undefined;
+  const setting = policy === undefined ? p.transportMode : policy?.version === 1 ? policy.mode ?? null : null;
+  if (setting === 'PRIVATE_NETWORK') return unprovisionedPrivateNetwork();
   const turn: TurnServer[] = Array.isArray(p.turn)
     ? p.turn.flatMap((t): TurnServer[] => {
         if (typeof t !== 'object' || t === null) return [];
@@ -115,8 +136,6 @@ export function parseNetworkConfig(raw: string | null | undefined): NetworkConfi
       })
     : structuredClone(DEFAULT_NETWORK_CONFIG.signaling);
 
-  const policy = p.transportPolicy as { version?: unknown; mode?: unknown } | null | undefined;
-  const setting = policy === undefined ? p.transportMode : policy?.version === 1 ? policy.mode ?? null : null;
   const known = setting === undefined || setting === 'AUTOMATIC' || setting === 'BLUETOOTH_ONLY' ||
     setting === 'OFFLINE_ONLY' || setting === 'INTERNET_ONLY' || setting === 'BATTERY_SAVER';
   const mode = known ? setting ?? 'AUTOMATIC' : 'BLUETOOTH_ONLY';

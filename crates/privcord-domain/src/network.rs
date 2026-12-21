@@ -28,6 +28,7 @@ pub enum TransportMode {
     OfflineOnly,
     InternetOnly,
     BatterySaver,
+    PrivateNetwork,
 }
 
 impl TransportMode {
@@ -38,6 +39,7 @@ impl TransportMode {
             "OFFLINE_ONLY" => Self::OfflineOnly,
             "INTERNET_ONLY" => Self::InternetOnly,
             "BATTERY_SAVER" => Self::BatterySaver,
+            "PRIVATE_NETWORK" => Self::PrivateNetwork,
             _ => Self::BluetoothOnly,
         }
     }
@@ -144,6 +146,27 @@ impl NetworkConfig {
                 ..Self::default()
             };
         };
+        let setting = match p.get("transportPolicy") {
+            None => p.get("transportMode"),
+            Some(policy) if policy.get("version").and_then(Value::as_u64) == Some(1) => {
+                Some(policy.get("mode").unwrap_or(&Value::Null))
+            }
+            Some(_) => Some(&Value::Null),
+        };
+        let transport_mode = setting.map_or(TransportMode::Automatic, |value| {
+            TransportMode::from_setting(value.as_str().unwrap_or_default())
+        });
+        if transport_mode == TransportMode::PrivateNetwork {
+            return Self {
+                stun: vec![],
+                turn: vec![],
+                signaling: vec![],
+                store_forward: false,
+                force_relay: false,
+                bluetooth: false,
+                transport_mode,
+            };
+        }
         let turn = p
             .get("turn")
             .and_then(Value::as_array)
@@ -194,16 +217,6 @@ impl NetworkConfig {
                 .collect(),
         };
 
-        let setting = match p.get("transportPolicy") {
-            None => p.get("transportMode"),
-            Some(policy) if policy.get("version").and_then(Value::as_u64) == Some(1) => {
-                Some(policy.get("mode").unwrap_or(&Value::Null))
-            }
-            Some(_) => Some(&Value::Null),
-        };
-        let transport_mode = setting.map_or(TransportMode::Automatic, |value| {
-            TransportMode::from_setting(value.as_str().unwrap_or_default())
-        });
         let invalid = setting.is_some_and(|value| {
             transport_mode == TransportMode::BluetoothOnly
                 && value.as_str() != Some("BLUETOOTH_ONLY")
@@ -317,6 +330,18 @@ mod transport_policy_tests {
             NetworkConfig::parse(Some(future)).transport_mode,
             TransportMode::BluetoothOnly
         );
+    }
+
+    #[test]
+    fn private_network_drops_unscoped_transport_configuration() {
+        let raw = r#"{"transportMode":"BLUETOOTH_ONLY","transportPolicy":{"version":1,"mode":"PRIVATE_NETWORK"},"bluetooth":true,"storeForward":true,"stun":["stun:public.example"],"turn":[{"urls":["turn:public.example"],"username":"u","credential":"p"}],"signaling":[{"kind":"relay","url":"wss://public.example"}]}"#;
+        let config = NetworkConfig::parse(Some(raw));
+        assert_eq!(config.transport_mode, TransportMode::PrivateNetwork);
+        assert!(!config.transport_mode.allows_internet());
+        assert!(!config.transport_mode.allows_lan());
+        assert!(!config.bluetooth);
+        assert!(!config.store_forward);
+        assert!(config.stun.is_empty() && config.turn.is_empty() && config.signaling.is_empty());
     }
 
     #[test]

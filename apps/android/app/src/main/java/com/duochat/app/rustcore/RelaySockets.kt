@@ -2,6 +2,7 @@ package com.duochat.app.rustcore
 
 import com.duochat.app.data.NetworkConfig
 import com.duochat.app.data.SignalingConfig
+import com.duochat.app.data.TransportMode
 import com.duochat.app.signaling.FOREGROUND_PING_SECONDS
 import com.duochat.app.signaling.SignalingStatus
 import com.duochat.app.signaling.newSignalingClient
@@ -60,18 +61,23 @@ class RelaySockets(
 
     private fun now() = System.currentTimeMillis()
 
-    private fun configured(): Boolean =
-        network().transportMode.allowsInternet && network().signaling.isNotEmpty()
+    private fun configured(cfg: NetworkConfig = network()): Boolean =
+        cfg.transportMode.allowsInternet && cfg.signaling.isNotEmpty()
 
     /** (Re)build the Rust client from the current settings and listen on every mailbox again. */
     @Synchronized
     private fun rebuild() {
-        closeEverything()
-        waiting.addAll(inFlight.values)
+        val cfg = network()
+        val privateNetwork = cfg.transportMode == TransportMode.PRIVATE_NETWORK
+        closeEverything(cancelSockets = privateNetwork)
+        if (privateNetwork) {
+            waiting.clear()
+        } else {
+            waiting.addAll(inFlight.values)
+        }
         inFlight.clear()
         setStatus(RelayStatus.IDLE)
-        if (!configured() || !networkUp) return
-        val cfg = network()
+        if (!configured(cfg) || !configured() || !networkUp) return
         val nostr = cfg.signaling.filterIsInstance<SignalingConfig.Nostr>().flatMap { it.relays }
         val relays = cfg.signaling.filterIsInstance<SignalingConfig.Relay>().map { it.url }
         http = newSignalingClient(cfg.torMode)
@@ -80,13 +86,13 @@ class RelaySockets(
         for (m in mailboxes.toList()) apply(client, client.subscribe(m, now()))
     }
 
-    private fun closeEverything() {
+    private fun closeEverything(cancelSockets: Boolean = false) {
         ticker?.cancel()
         ticker = null
         tickAt = null
         val old = rust
         rust = null
-        if (old != null) runCatching { apply(old, old.stop()) }
+        if (!cancelSockets && old != null) runCatching { apply(old, old.stop()) }
         for ((url, ws) in sockets.entries.toList()) {
             generation.getOrPut(url) { AtomicInteger() }.incrementAndGet()
             sockets.remove(url)
@@ -175,6 +181,7 @@ class RelaySockets(
     /** Publish. `false` when there is nothing to publish through (so the engine can hand it to mutual friends instead). */
     @Synchronized
     fun put(mailbox: String, blob: String, live: Boolean, ttlSec: Int): Boolean {
+        if (!configured()) return false
         val client = rust ?: return false
         if (waiting.size + inFlight.size >= MAX_PENDING) return false
         if (client.status() == RelayStatus.ERROR || client.status() == RelayStatus.IDLE) return false
@@ -292,7 +299,7 @@ class RelaySockets(
             return
         }
         val gen = generation.getOrPut(url) { AtomicInteger() }.incrementAndGet()
-        val current = { generation[url]?.get() == gen && rust === client }
+        val current = { generation[url]?.get() == gen && rust === client && configured() }
         val seconds = pingSeconds(now() - lastBlobAt)
         pingApplied[url] = seconds
         val ws = (http ?: return).newBuilder().pingInterval(seconds.toLong(), java.util.concurrent.TimeUnit.SECONDS).build().newWebSocket(
@@ -300,7 +307,10 @@ class RelaySockets(
             object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     synchronized(this@RelaySockets) {
-                        if (!current()) return
+                        if (!current()) {
+                            webSocket.cancel()
+                            return
+                        }
                         sockets[url] = webSocket
                         apply(client, client.socketOpened(url, now()))
                         flush(client)

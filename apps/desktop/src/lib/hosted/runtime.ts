@@ -11,6 +11,7 @@
  */
 import {
   allowsAutomaticBluetooth,
+  allowsBluetoothTransport,
   allowsInternetTransport,
   classifyPath,
   decodeBlob,
@@ -316,7 +317,7 @@ export class HostedRuntime {
       this.ble.delete(search.peer);
       search.link.close();
     }
-    if (network.transportMode === 'INTERNET_ONLY' || !network.bluetooth) {
+    if (!allowsBluetoothTransport(network.transportMode) || !network.bluetooth) {
       for (const [peer, link] of [...this.ble]) {
         const wasOpen = link.isOpen;
         this.ble.delete(peer);
@@ -346,7 +347,7 @@ export class HostedRuntime {
   async connectBluetooth(peer: string, manual = true): Promise<void> {
     const network = this.o.network();
     if (this.stopped) throw new Error('The engine is not ready yet.');
-    if (network.transportMode === 'INTERNET_ONLY' || (!manual && (!network.bluetooth || !allowsAutomaticBluetooth(network.transportMode)))) {
+    if (!allowsBluetoothTransport(network.transportMode) || (!manual && (!network.bluetooth || !allowsAutomaticBluetooth(network.transportMode)))) {
       throw new Error('Bluetooth is disabled by the current connection settings.');
     }
     if (this.isOpen(peer) || this.ble.get(peer)?.isOpen) return;
@@ -359,7 +360,7 @@ export class HostedRuntime {
     let inbound = Promise.resolve();
     const eligible = () => {
       const current = this.o.network();
-      return !this.stopped && current.transportMode !== 'INTERNET_ONLY' &&
+      return !this.stopped && allowsBluetoothTransport(current.transportMode) &&
         (manual || (current.bluetooth && allowsAutomaticBluetooth(current.transportMode))) && !this.isOpen(peer) && !this.links.get(peer)?.manual;
     };
     const handlers: BleHandlers = {
@@ -670,7 +671,7 @@ export class HostedRuntime {
   private async dial(peer: string, initiator: boolean): Promise<void> {
     if (this.stopped) return;
     const network = this.o.network();
-    if (network.transportMode !== 'INTERNET_ONLY') this.maybeBluetooth(peer);
+    if (allowsBluetoothTransport(network.transportMode)) this.maybeBluetooth(peer);
     if (!allowsInternetTransport(network.transportMode) || network.torMode) return; // local-only or private mode: never start WebRTC
     if (this.isOpen(peer) || this.ble.get(peer)?.isOpen) return;
     const waiting = this.links.get(peer);

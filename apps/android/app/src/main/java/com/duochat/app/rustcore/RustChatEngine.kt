@@ -216,7 +216,7 @@ class RustChatEngine(
                 val lanOpen = lan?.isOpen(op.peer) == true
                 val eligible = when (op.path) {
                     PathKind.DIRECT_LAN -> mode.allowsLan && lanOpen
-                    PathKind.BLUETOOTH -> mode != TransportMode.INTERNET_ONLY && !lanOpen
+                    PathKind.BLUETOOTH -> mode.allowsBluetooth && !lanOpen
                     else -> mode.allowsInternet && !lanOpen
                 }
                 if (eligible) deliver { e.linkUp(op.peer, op.path, op.kind) }
@@ -893,7 +893,7 @@ class RustChatEngine(
     private suspend fun dial(peer: String, initiator: Boolean) {
         if (lan?.isOpen(peer) == true) return
         val mode = networkConfig().transportMode
-        if (mode != TransportMode.INTERNET_ONLY) tryBluetooth(peer)
+        if (mode.allowsBluetooth) tryBluetooth(peer)
         if (!mode.allowsInternet) return
         // Tor mode: never a direct connection (it would show this phone's address); messages go through the relays.
         if (networkConfig().torMode) return
@@ -1108,7 +1108,7 @@ class RustChatEngine(
     }
 
     private fun allowsBluetoothAttempt(network: NetworkConfig, manual: Boolean): Boolean =
-        network.transportMode != TransportMode.INTERNET_ONLY &&
+        network.transportMode.allowsBluetooth &&
             (manual || (network.bluetooth && network.transportMode.allowsPassiveBluetooth))
 
     override suspend fun connectBluetooth(uid: String, manual: Boolean): Result<Unit> {
@@ -2021,7 +2021,7 @@ class RustChatEngine(
             if (disableWebRtc || manual?.transport?.forceRelay == false) cancelManual()
             if (disableWebRtc) dialStartedAt.clear()
         }
-        if (network.transportMode == com.duochat.app.data.TransportMode.INTERNET_ONLY) {
+        if (!network.transportMode.allowsBluetooth) {
             for ((peer, link) in bleLinks.entries.toList()) {
                 if (!bleLinks.remove(peer, link)) continue
                 if (link.isOpen && links[peer]?.isOpen != true && lan?.isOpen(peer) != true) {

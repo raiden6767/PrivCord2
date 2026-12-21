@@ -1035,7 +1035,7 @@ it('rejects cancelled replies and does not recreate a transport after shutdown',
   expect(t.transports).toHaveLength(1);
 });
 
-it('pauses relay and WebRTC traffic in Offline only and restores subscriptions in Automatic', async () => {
+it.each(['OFFLINE_ONLY', 'PRIVATE_NETWORK'])('pauses relay and WebRTC traffic in %s and restores subscriptions in Automatic', async (mode) => {
   const network = { transportMode: 'AUTOMATIC' };
   const t = setup(network);
   try {
@@ -1046,7 +1046,7 @@ it('pauses relay and WebRTC traffic in Offline only and restores subscriptions i
     expect(priorCallback).toBeTruthy();
     await t.runtime.manualOffer('bbb');
 
-    network.transportMode = 'OFFLINE_ONLY';
+    network.transportMode = mode;
     t.runtime.reloadNetwork();
     expect(t.transports[0]?.closed).toBe(true);
     expect(t.hub.stopped).toBe(true);
@@ -1054,6 +1054,9 @@ it('pauses relay and WebRTC traffic in Offline only and restores subscriptions i
     priorCallback?.(blob());
     t.emit('signal-put', { mailbox: 'mb', blob: encodeBlob(blob()), kind: 'stored', ttlSec: 30 });
     await expect(t.runtime.manualOffer('bbb')).rejects.toThrow('WebRTC is disabled');
+    if (mode === 'PRIVATE_NETWORK') {
+      await expect(t.runtime.connectBluetooth('bbb')).rejects.toThrow('Bluetooth is disabled');
+    }
     expect(t.calls.some(({ command }) => command === 'signal_blob')).toBe(false);
     expect(t.hub.puts).toHaveLength(0);
 

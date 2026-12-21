@@ -50,6 +50,29 @@ class NetworkConfigTest {
     }
 
     @Test
+    fun `private network drops inherited transport settings and blocks routes`() {
+        val mixed = NetworkConfig(
+            turn = listOf(TurnServer(listOf("turn:public.example"), "u", "p")),
+            torMode = true,
+        )
+        val input = org.json.JSONObject(mixed.toJson())
+            .put("transportPolicy", org.json.JSONObject().put("version", 1).put("mode", "PRIVATE_NETWORK"))
+        val config = NetworkConfig.fromJson(input.toString())
+        assertEquals(TransportMode.PRIVATE_NETWORK, config.transportMode)
+        assertFalse(config.transportMode.allowsInternet)
+        assertFalse(config.transportMode.allowsLan)
+        assertFalse(config.transportMode.allowsBluetooth)
+        assertFalse(config.relaysMessages)
+        assertTrue(config.stun.isEmpty() && config.turn.isEmpty() && config.signaling.isEmpty())
+
+        val wire = org.json.JSONObject(mixed.copy(transportMode = config.transportMode).toJson())
+        assertEquals("BLUETOOTH_ONLY", wire.getString("transportMode"))
+        assertFalse(wire.getBoolean("bluetooth"))
+        assertFalse(wire.has("torMode"))
+        assertEquals(config, NetworkConfig.fromJson(wire.toString()))
+    }
+
+    @Test
     fun `invalid urls and incomplete turn entries are dropped`() {
         val parsed = NetworkConfig.fromJson(
             """{"stun":["stun:ok:1","http://bad"],"turn":[{"urls":["turn:a:1"],"credential":"x"}]}""",

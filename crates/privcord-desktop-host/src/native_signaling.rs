@@ -12,7 +12,7 @@
 use privcord_crypto::rng::{Entropy, OsEntropy};
 use privcord_domain::{
     blob::SealedBlob,
-    network::{NetworkConfig, SignalingConfig},
+    network::{NetworkConfig, SignalingConfig, TransportMode},
     signaling::{PutKind, SignalingStatus},
 };
 use privcord_engine::signaling::{
@@ -348,6 +348,10 @@ impl Worker {
                 }
                 // New settings: close everything and listen again, on the new relays, for every mailbox we had.
                 self.stop_all();
+                if config.transport_mode == TransportMode::PrivateNetwork {
+                    self.puts.clear();
+                    self.in_flight.clear();
+                }
                 self.config = config;
                 self.socks = socks;
                 self.mux = mux_for(&self.config, self.timing);
@@ -392,6 +396,9 @@ impl Worker {
                 kind,
                 ttl_sec,
             } => {
+                if self.config.transport_mode == TransportMode::PrivateNetwork {
+                    return;
+                }
                 if let Some(blob) = SealedBlob::decode(&blob) {
                     let now = Instant::now();
                     self.puts.push(PendingPut {
