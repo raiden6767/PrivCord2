@@ -12,6 +12,7 @@ class TransportModeTest {
             TransportMode.OFFLINE_ONLY to (false to true),
             TransportMode.INTERNET_ONLY to (true to false),
             TransportMode.BATTERY_SAVER to (true to true),
+            TransportMode.PRIVATE_NETWORK to (false to false),
         )
         assertEquals(expected, TransportMode.entries.associateWith { it.allowsInternet to it.allowsLan })
     }
