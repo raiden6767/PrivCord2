@@ -40,7 +40,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.duochat.app"
+        applicationId = "com.duochat.app.privcord2"
         minSdk = 26
         // The TURN relay built into this release (empty: none). Set in CI from repository secrets; see docs/turn-server/README.md.
         buildConfigString("PRIVCORD_TURN_URLS", System.getenv("PRIVCORD_TURN_URLS") ?: "")

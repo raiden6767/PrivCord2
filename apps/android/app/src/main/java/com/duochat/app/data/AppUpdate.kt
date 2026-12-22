@@ -8,7 +8,7 @@ data class UpdateInfo(val versionCode: Int, val versionName: String, val url: St
 /** The pure parts of in-app updating (no network, no Android), so they can be tested. */
 object AppUpdate {
     /** Updates come only from this project's `Android` release. */
-    const val BASE = "https://github.com/raiden6767/PrivCord/releases/download/Android/"
+    const val BASE = "https://github.com/raiden6767/PrivCord2/releases/download/Android/"
     const val INFO_URL = BASE + "android.json"
 
     /** Reads `android.json`; null if it is malformed or points anywhere but our own release. */

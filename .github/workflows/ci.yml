@@ -246,11 +246,11 @@ jobs:
           script: |
             adb install -r apps/android/app/build/outputs/apk/release/app-x86_64-release.apk
             adb logcat -c
-            adb shell am start -W -n com.duochat.app/.MainActivity
+            adb shell am start -W -n com.duochat.app.privcord2/com.duochat.app.MainActivity
             sleep 30
             adb logcat -d -b main -b system -b crash > android-launch-logcat.txt || true
             grep -E "FATAL EXCEPTION|Fatal signal|AndroidRuntime|DEBUG   :|libprivcord|uniffi" android-launch-logcat.txt | head -200 || true
-            adb shell pidof com.duochat.app
+            adb shell pidof com.duochat.app.privcord2
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
