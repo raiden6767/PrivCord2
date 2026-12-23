@@ -195,6 +195,41 @@ fn queued_group_text_cancellation_is_atomic_and_survives_restart() {
 }
 
 #[test]
+fn queued_group_file_cancellation_removes_every_recipient() {
+    let clock = FakeClock::at(1_700_000_000_000);
+    let (mut a, mut b, mut c) = (
+        node("alice", &clock),
+        node("bob", &clock),
+        node("carol", &clock),
+    );
+    befriend(&mut a, &mut b);
+    befriend(&mut a, &mut c);
+    let gid = a
+        .core
+        .create_group("Trip", &[b.uid.clone(), c.uid.clone()])
+        .unwrap();
+    let id = a
+        .core
+        .send_group_file(&gid, "a.txt", "text/plain", b"cancel me".to_vec(), None)
+        .unwrap();
+    let mut a = start("alice-restarted", a.storage, a.secure, clock.clone(), false);
+    assert_eq!(a.storage.outbox().unwrap().len(), 2);
+    a.storage.fail_next_applies(1);
+    assert!(a.core.cancel_queued_send(&id).is_err());
+    assert_eq!(a.storage.outbox().unwrap().len(), 2);
+    assert!(a.core.file(&id).unwrap().is_some());
+    assert!(a.core.cancel_queued_send(&id).unwrap());
+    assert!(a.storage.outbox().unwrap().is_empty());
+    assert!(a.storage.file(&id).unwrap().is_none());
+
+    let mut a = start("alice-restarted-again", a.storage, a.secure, clock, false);
+    link(&mut [&mut a, &mut b, &mut c], 0, 1);
+    link(&mut [&mut a, &mut b, &mut c], 0, 2);
+    assert!(b.core.file(&id).unwrap().is_none());
+    assert!(c.core.file(&id).unwrap().is_none());
+}
+
+#[test]
 fn relay_dispatch_closes_group_cancellation_before_a_receipt() {
     let clock = FakeClock::at(1_700_000_000_000);
     let (mut a, mut b) = (node("alice", &clock), node("bob", &clock));

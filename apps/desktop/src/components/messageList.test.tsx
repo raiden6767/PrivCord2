@@ -8,13 +8,13 @@ import type { UiMessage } from '../lib/chatTypes';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-it.each([false, true])('passes the message ID when cancelling a queued text (group %s)', async (isGroup) => {
+it.each([[false, 'text'], [true, 'text'], [false, 'file'], [true, 'file']] as const)('passes the message ID when cancelling a queued send (group %s, type %s)', async (isGroup, type) => {
   const host = document.createElement('div');
   document.body.appendChild(host);
   const root = createRoot(host);
   const cancel = vi.fn();
-  const queued = message('queued', 'me', 'still waiting', true, { deliveryState: 'QUEUED' });
-  const sent = message('sent', 'me', 'already sent', true, { deliveryState: 'SENT' });
+  const queued = message('queued', 'me', 'still waiting', true, { deliveryState: 'QUEUED', type });
+  const sent = message('sent', 'me', 'already sent', true, { deliveryState: 'SENT', type });
   await act(async () => root.render(
     <MessageList convId="ann" messages={[queued, sent]} isGroup={isGroup} empty="" onRetry={() => undefined}
       onReply={() => undefined} loadFile={async () => null} onCancelQueued={cancel} />,

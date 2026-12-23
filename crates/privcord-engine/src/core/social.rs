@@ -92,7 +92,7 @@ impl Core {
         Ok(())
     }
 
-    /// Persist the start of group delivery before any route can hand off the text.
+    /// Persist the start of delivery before any route can hand off a cancellable send.
     pub(super) fn begin_group_dispatch(&mut self, id: &MessageId) -> Result<(), ErrorCode> {
         let waiting = |entry: &privcord_ports::OutboxEntry| {
             &entry.message_id == id && entry.can_cancel_group_send
@@ -117,23 +117,22 @@ impl Core {
         Ok(())
     }
 
-    /// Stop a queued text and remove it from this account's history.
+    /// Stop a queued send before dispatch and remove it from this account's history.
     pub fn cancel_queued_send(&mut self, id: &MessageId) -> Result<bool, ErrorCode> {
         self.require_live()?;
         let own = self.uid.as_ref().ok_or(ErrorCode::NoIdentity)?;
         let Some(row) = self.messages.meta(id) else {
             return Ok(false);
         };
-        if &row.sender_id != own
-            || row.kind != MessageKind::Text
-            || row.delivery_state != DeliveryState::Queued
-        {
+        if &row.sender_id != own || row.delivery_state != DeliveryState::Queued {
             return Ok(false);
         }
         let mut pending = self.outbox.iter().filter(|entry| &entry.message_id == id);
         let cancellable = match &row.conversation {
-            ConversationId::Direct(_) => pending.any(|entry| entry.attempts == 0),
-            ConversationId::Group(_) => {
+            ConversationId::Direct(_) if row.kind == MessageKind::Text => {
+                pending.any(|entry| entry.attempts == 0)
+            }
+            ConversationId::Direct(_) | ConversationId::Group(_) => {
                 let eligible = |entry: &privcord_ports::OutboxEntry| {
                     entry.can_cancel_group_send && entry.attempts == 0
                 };
@@ -146,6 +145,9 @@ impl Core {
         }
         self.delete_here(std::slice::from_ref(id))?;
         self.sealed.reset_message_retry(id);
+        self.file_sends.remove(id);
+        self.file_waits.retain(|(_, message), _| message != id);
+        self.file_streams.retain(|(_, message), _| message != id);
         Ok(true)
     }
 
