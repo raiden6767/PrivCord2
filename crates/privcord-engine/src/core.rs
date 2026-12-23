@@ -3307,7 +3307,9 @@ impl Core {
                 attempts: 0,
                 next_try_ms: now,
                 expires_at_ms: Some(now.saturating_add(FILE_DELIVERY_WINDOW_MS)),
-                can_cancel_group_send: false,
+                // Only the originating account-key holder can guarantee no delegated
+                // delivery is already under way on another device.
+                can_cancel_group_send: self.identity.is_some(),
             })
             .collect();
         let mut ops = vec![

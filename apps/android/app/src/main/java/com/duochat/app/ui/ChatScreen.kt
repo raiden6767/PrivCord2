@@ -1091,7 +1091,8 @@ private fun MessageBubble(
                     onClick = { menuOpen = false; onDetails(message) },
                 )
                 if (onCancelQueued != null && own && !message.deleted &&
-                    message.type == MessageType.TEXT && message.deliveryState == DeliveryState.QUEUED
+                    (message.type == MessageType.TEXT || message.type == MessageType.FILE) &&
+                    message.deliveryState == DeliveryState.QUEUED
                 ) DropdownMenuItem(
                     text = { Text("Cancel and remove queued send") },
                     onClick = { menuOpen = false; onCancelQueued(message.messageId) },

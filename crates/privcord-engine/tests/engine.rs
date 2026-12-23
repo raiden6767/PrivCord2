@@ -527,6 +527,78 @@ fn cancelling_unsent_text_clears_the_persistent_outbox_before_reconnection() {
 }
 
 #[test]
+fn cancelling_unsent_file_removes_attachment_and_outbox_atomically() {
+    let (mut a, mut b, au, bu) = pair();
+    let id = a
+        .core
+        .send_file(&bu, "note.txt", "text/plain", b"cancel me".to_vec(), None)
+        .unwrap();
+    assert_eq!(status(&a, &id), DeliveryState::Queued);
+    assert!(a.storage.outbox().unwrap()[0].can_cancel_group_send);
+    a.storage.fail_next_applies(1);
+    assert!(a.core.cancel_queued_send(&id).is_err());
+    assert_eq!(a.storage.outbox().unwrap().len(), 1);
+    assert!(a.core.file(&id).unwrap().is_some());
+
+    let mut a = boot(
+        "alice-restarted",
+        a.storage.clone(),
+        a.secure.clone(),
+        a.clock.clone(),
+    );
+    assert!(a.core.cancel_queued_send(&id).unwrap());
+    assert!(!a.core.cancel_queued_send(&id).unwrap());
+    assert!(a.storage.outbox().unwrap().is_empty());
+    assert!(a.storage.file(&id).unwrap().is_none());
+
+    let mut a = boot(
+        "alice-restarted-again",
+        a.storage.clone(),
+        a.secure.clone(),
+        a.clock.clone(),
+    );
+    connect(&mut a, &mut b, &au, &bu);
+    assert!(b.core.file(&id).unwrap().is_none());
+    assert!(texts(&b, &au).is_empty());
+}
+
+#[test]
+fn a_file_offer_closes_cancellation_before_the_receiver_replies() {
+    let (mut a, mut b, au, bu) = pair();
+    connect(&mut a, &mut b, &au, &bu);
+    let id = a
+        .core
+        .send_file(&bu, "note.txt", "text/plain", b"send me".to_vec(), None)
+        .unwrap();
+    assert!(!a.storage.outbox().unwrap()[0].can_cancel_group_send);
+    assert!(!a.core.cancel_queued_send(&id).unwrap());
+    pump(&mut a, &mut b, &au, &bu);
+    assert!(b.core.file(&id).unwrap().is_some());
+}
+
+#[test]
+fn a_rejected_file_dispatch_still_closes_cancellation_across_restart() {
+    let (mut a, mut b, au, bu) = pair();
+    connect(&mut a, &mut b, &au, &bu);
+    // The engine still sees its authenticated link, but the adapter rejects the offer.
+    a.transport.set_connected(&bu, false);
+    let id = a
+        .core
+        .send_file(&bu, "note.txt", "text/plain", b"send me".to_vec(), None)
+        .unwrap();
+    assert_eq!(status(&a, &id), DeliveryState::Queued);
+    assert!(!a.storage.outbox().unwrap()[0].can_cancel_group_send);
+    let mut a = boot(
+        "alice-restarted",
+        a.storage.clone(),
+        a.secure.clone(),
+        a.clock.clone(),
+    );
+    assert!(!a.core.cancel_queued_send(&id).unwrap());
+    assert!(a.core.file(&id).unwrap().is_some());
+}
+
+#[test]
 fn direct_texts_expire_after_restart_and_can_be_retried_explicitly() {
     let (mut a, mut b, au, bu) = pair();
     let id = a.core.send_message(&bu, "keep my text", None).unwrap();
@@ -655,6 +727,7 @@ fn native_backup_keeps_a_file_delivery_deadline_and_attachment() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].message_id, id);
     assert_eq!(pending[0].expires_at_ms, Some(deadline));
+    assert!(!restored.core.cancel_queued_send(&id).unwrap());
     assert_eq!(
         restored.core.file(&id).unwrap().unwrap().bytes,
         b"file to keep"
