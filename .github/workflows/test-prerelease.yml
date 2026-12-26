@@ -16,12 +16,12 @@ on:
         required: true
         type: string
       linux_run:
-        description: Successful Linux desktop run
-        required: true
+        description: Include packages from this Linux desktop run
+        required: false
         type: string
       server_run:
-        description: Successful Server binaries run
-        required: true
+        description: Include packages from this Server binaries run
+        required: false
         type: string
 
 permissions:
@@ -67,45 +67,83 @@ jobs:
           }
           verify_run "$CI_RUN" ci.yml
           verify_run "$ANDROID_RUN" test-builds.yml
-          verify_run "$LINUX_RUN" linux-build.yml
-          verify_run "$SERVER_RUN" server-release.yml
 
           gh run download "$CI_RUN" --repo "$GITHUB_REPOSITORY" --name duochat-windows-unsigned --dir windows
           gh run download "$ANDROID_RUN" --repo "$GITHUB_REPOSITORY" --name duochat-android --dir android
-          gh run download "$LINUX_RUN" --repo "$GITHUB_REPOSITORY" --name privcord-linux-x86_64 --dir linux
-          gh run download "$SERVER_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'privcord-server-*' --dir server
 
           test "$(cat android/SOURCE_COMMIT)" = "$source"
           (cd android && sha256sum --check SHA256SUMS)
-          (cd linux && sha256sum --check SHA256SUMS)
           mkdir release
           cp android/app-arm64-v8a-release.apk release/PrivCord2-Android-arm64-v8a.apk
           cp android/app-armeabi-v7a-release.apk release/PrivCord2-Android-armeabi-v7a.apk
           cp windows/*-setup.exe release/PrivCord2-Windows-x64-unsigned.exe
-          cp linux/PrivCord-amd64.deb linux/PrivCord-x86_64.rpm linux/PrivCord-x86_64.pkg.tar.zst release/
-          for platform in linux-x86_64 linux-aarch64 macos-arm64 windows-x86_64; do
-            folder="server/privcord-server-$platform"
-            binary="privcord-server-$platform"
-            if [[ "$platform" == windows-x86_64 ]]; then binary="$binary.exe"; fi
-            (cd "$folder" && sha256sum --check "SHA256-$platform.txt")
-            cp "$folder/$binary" release/
-          done
+          linux_note="Linux desktop packages are building."
+          server_note="Self-hosting server binaries are building."
+          if [[ -n "$LINUX_RUN" ]]; then
+            verify_run "$LINUX_RUN" linux-build.yml
+            gh run download "$LINUX_RUN" --repo "$GITHUB_REPOSITORY" --name privcord-linux-x86_64 --dir linux
+            (cd linux && sha256sum --check SHA256SUMS)
+            cp linux/PrivCord-amd64.deb linux/PrivCord-x86_64.rpm linux/PrivCord-x86_64.pkg.tar.zst release/
+            linux_note="Linux desktop packages are available for Debian and Ubuntu, RPM-based distributions, and Arch."
+          fi
+          if [[ -n "$SERVER_RUN" ]]; then
+            verify_run "$SERVER_RUN" server-release.yml
+            gh run download "$SERVER_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'privcord-server-*' --dir server
+            for platform in linux-x86_64 linux-aarch64 macos-arm64 windows-x86_64; do
+              folder="server/privcord-server-$platform"
+              binary="privcord-server-$platform"
+              if [[ "$platform" == windows-x86_64 ]]; then binary="$binary.exe"; fi
+              (cd "$folder" && sha256sum --check "SHA256-$platform.txt")
+              cp "$folder/$binary" release/
+            done
+            server_note="Self-hosting binaries are available for Linux x86-64 and ARM64, macOS ARM64, and Windows x64."
+          fi
           (cd release && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && sha256sum --check SHA256SUMS)
           printf '%s\n' "$source" > release/SOURCE_COMMIT
           cat > release-notes.md <<NOTES
           Test packages from $source.
 
           - Android APKs for ARM64 and ARMv7 use the repository test certificate.
-          - The Windows x64 installer is unsigned. Linux desktop packages are provided for Debian/Ubuntu, RPM-based distributions, and Arch.
-          - Self-hosting server binaries are provided for Linux x86-64 and ARM64, macOS ARM64, and Windows x64.
+          - The Windows x64 installer is unsigned.
+          - $linux_note
+          - $server_note
           - The experimental Android room is under **Public channels → Nearby BitChat**. Official-client testing on physical phones is still pending.
 
-          [Source CI](https://github.com/$GITHUB_REPOSITORY/actions/runs/$CI_RUN) · [Android](https://github.com/$GITHUB_REPOSITORY/actions/runs/$ANDROID_RUN) · [Linux](https://github.com/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN) · [Server](https://github.com/$GITHUB_REPOSITORY/actions/runs/$SERVER_RUN)
+          [Source CI](https://github.com/$GITHUB_REPOSITORY/actions/runs/$CI_RUN) · [Android](https://github.com/$GITHUB_REPOSITORY/actions/runs/$ANDROID_RUN)
           NOTES
+          if [[ -n "$LINUX_RUN" ]]; then
+            printf '\n[Linux packaging](https://github.com/%s/actions/runs/%s)\n' "$GITHUB_REPOSITORY" "$LINUX_RUN" >> release-notes.md
+          fi
+          if [[ -n "$SERVER_RUN" ]]; then
+            printf '\n[Server packaging](https://github.com/%s/actions/runs/%s)\n' "$GITHUB_REPOSITORY" "$SERVER_RUN" >> release-notes.md
+          fi
 
       - name: Publish the test prerelease
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
         run: |
-          gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --verify-tag             --title "PrivCord2 test build ${TAG#test-}" --prerelease --latest=false --notes-file release-notes.md
+          set -euo pipefail
+          if ! existing=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG"); then
+            gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+              --title "PrivCord2 test build ${TAG#test-}" --prerelease --latest=false --notes-file release-notes.md
+            exit
+          fi
+          jq -e '.prerelease and (.assets | length > 0)' <<< "$existing" >/dev/null
+
+          # An expanded prerelease must include every existing package and
+          # preserve its exact bytes. Only update the checksum list and notes.
+          while IFS=$'\t' read -r name digest; do
+            [[ "$name" == SHA256SUMS ]] && continue
+            [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]]
+            [[ -f "release/$name" && "$digest" == sha256:* ]]
+            printf '%s  %s\n' "${digest#sha256:}" "release/$name" | sha256sum --check
+          done < <(jq -er '.assets[] | [.name, .digest] | @tsv' <<< "$existing")
+          for asset in release/*; do
+            name=${asset##*/}
+            if ! jq -e --arg name "$name" '.assets | any(.name == $name)' <<< "$existing" >/dev/null; then
+              gh release upload "$TAG" "$asset" --repo "$GITHUB_REPOSITORY"
+            fi
+          done
+          gh release upload "$TAG" release/SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
