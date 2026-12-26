@@ -119,7 +119,7 @@ impl Core {
         }
         ops.push(StorageOp::SetDelivery {
             id: id.clone(),
-            state: DeliveryState::Failed,
+            state: DeliveryState::Cancelled,
             read_at: None,
         });
         if self.paused_files.contains(id) {
@@ -137,11 +137,12 @@ impl Core {
         self.file_streams.retain(|(_, message), _| message != id);
         self.file_sends.remove(id);
         self.sealed.reset_message_retry(id);
-        self.messages.set_delivery(id, DeliveryState::Failed, None);
+        self.messages
+            .set_delivery(id, DeliveryState::Cancelled, None);
         self.record();
         self.hub.publish(EngineEvent::MessageStatusChanged {
             message_id: id.clone(),
-            status: DeliveryState::Failed,
+            status: DeliveryState::Cancelled,
         });
         self.finish_progress(id);
         Ok(true)
@@ -265,6 +266,10 @@ impl Core {
                     let state = if outgoing {
                         if meta.delivery_state == DeliveryState::Failed {
                             "failed"
+                        } else if meta.delivery_state == DeliveryState::Expired {
+                            "expired"
+                        } else if meta.delivery_state == DeliveryState::Cancelled {
+                            "cancelled"
                         } else if matches!(
                             meta.delivery_state,
                             DeliveryState::Delivered | DeliveryState::Read

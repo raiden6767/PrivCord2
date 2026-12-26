@@ -94,11 +94,11 @@ describe('engine and screens agree', () => {
     }
   });
 
-  it('the chat screens say the same things for a failed message, an empty chat and an empty search', () => {
+  it('the chat screens agree on manual retry labels and empty states', () => {
     const ui = join(root, 'apps/android/app/src/main/java/com/duochat/app/ui');
     const kt = text([join(ui, 'ChatScreen.kt'), join(ui, 'HomeScreen.kt')]);
     const tsx = text(['MessageList.tsx', 'ChatLayout.tsx'].map((f) => join(root, 'apps/desktop/src/components', f)));
-    for (const phrase of ['Not delivered · Retry', 'No messages yet', 'Nothing matches', 'Send a message to start the conversation.']) {
+    for (const phrase of ['Not delivered · Retry', 'Expired · Retry', 'Stopped · Retry', 'No messages yet', 'Nothing matches', 'Send a message to start the conversation.']) {
       expect(tsx, `desktop is missing "${phrase}"`).toContain(phrase);
       expect(kt, `Android is missing "${phrase}"`).toContain(phrase);
     }

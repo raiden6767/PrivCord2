@@ -39,7 +39,7 @@ The [master PRD](docs/MASTER_PRD_000-003.md) brings the three workstreams into o
 | Work | Status |
 |---|---|
 | **Messaging interoperability** · PRD 001 | The opt-in BitChat public adapter exchanges signed text over a test packet link. Android has a bounded packet interface and a dedicated Keystore slot for its BitChat identity. Live Bluetooth integration and external Nostr messaging remain pending. [PRD](docs/INTEROPERABILITY_PRD.md) · [Implementation and audit](docs/INTEROPERABILITY.md) |
-| **Adaptive delivery** · PRD 002 | Offline Only and Battery Saver are on `main`. Queued work can recover after an authenticated route change. Newly queued texts and files retry for up to seven days. The message menu can cancel queued texts before dispatch and stop an outgoing file while keeping the attachment. Retained attachments and partial transfers share an 8 GiB budget. Offline modes also pause saved-server discovery, app updates and Android push wake. [Adaptive communication](docs/ADAPTIVE_COMMUNICATION.md) · [Outbox capacity](docs/OUTBOX_CAPACITY.md) |
+| **Adaptive delivery** · PRD 002 | Offline Only and Battery Saver are on `main`. Queued work can recover after an authenticated route change. Newly queued texts and files retry for up to seven days. Android and desktop show **Expired** when the window closes and **Stopped** when you stop a file send. The message and any attachment stay available for a manual retry. The message menu can also remove queued texts before dispatch. Retained attachments and partial transfers share an 8 GiB budget. Offline modes also pause saved-server discovery, app updates and Android push wake. [Adaptive communication](docs/ADAPTIVE_COMMUNICATION.md) · [Outbox capacity](docs/OUTBOX_CAPACITY.md) |
 | **Distributed networking** · PRD 003 | Signed capabilities, pinned HTTPS bootstrap links, independent discovery and controlled relay failover are on `main`. Private relays enforce membership and sign their network ID. The unprovisioned Private Network policy suspends ordinary messaging routes on Android and desktop. Profile setup, private relay routing and physical-device validation are still open. [PRD](docs/DISTRIBUTED_NETWORK_PRD.md) · [Implementation and test results](docs/DISTRIBUTED_NETWORK.md) |
 
 ## What you can do
@@ -245,7 +245,7 @@ Shared protocol test vectors live in `docs/*-vectors.json`. CI checks interopera
 | **Finding each other** | Sealed (encrypted and signed) connection setup delivered through signaling: Nostr relays or your own relay, or through a mutual friend. Optional store-and-forward for offline friends. |
 | **Groups** | A signed event log every member holds and folds the same way. Members can add members (up to 10); an added member's card is the introduction, so everyone connects automatically. Messages go to each member over that member's own link. |
 | **Files, channels, mesh** | 2 GB files (50 MB in groups) in 12 KiB chunks over direct links, sent in windows and resumed after a cut-off. Public channels keyed by name. A Bluetooth mesh that floods sealed blobs for up to 7 hops (Android). |
-| **Storage** | Local SQLite (schema v6) with message text encrypted at rest on desktop. An outbox keeps unsent messages per recipient and resends when the link opens. |
+| **Storage** | Local SQLite (schema v8) with message text encrypted at rest on desktop. An outbox keeps unsent messages per recipient and resends when the link opens. |
 
 ### Data flow for one message
 

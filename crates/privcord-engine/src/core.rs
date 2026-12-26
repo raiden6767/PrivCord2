@@ -2283,7 +2283,7 @@ impl Core {
                 recipient: recipient.clone(),
             })
             .collect();
-        let failed: BTreeSet<_> = expired
+        let finished: BTreeSet<_> = expired
             .iter()
             .filter(|(id, _)| {
                 self.messages.meta(id).is_some_and(|row| {
@@ -2298,9 +2298,9 @@ impl Core {
             })
             .map(|(id, _)| id.clone())
             .collect();
-        ops.extend(failed.iter().map(|id| StorageOp::SetDelivery {
+        ops.extend(finished.iter().map(|id| StorageOp::SetDelivery {
             id: id.clone(),
-            state: DeliveryState::Failed,
+            state: DeliveryState::Expired,
             read_at: None,
         }));
         if self.ports.storage.apply(&ops).is_err() {
@@ -2309,12 +2309,13 @@ impl Core {
         self.outbox.retain(|entry| {
             !expired.contains(&(entry.message_id.clone(), entry.recipient.clone()))
         });
-        for id in failed {
+        for id in finished {
             self.sealed.reset_message_retry(&id);
-            self.messages.set_delivery(&id, DeliveryState::Failed, None);
+            self.messages
+                .set_delivery(&id, DeliveryState::Expired, None);
             self.hub.publish(EngineEvent::MessageStatusChanged {
                 message_id: id,
-                status: DeliveryState::Failed,
+                status: DeliveryState::Expired,
             });
         }
     }

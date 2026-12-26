@@ -39,6 +39,8 @@ fn delivery_str(d: DeliveryState) -> &'static str {
         DeliveryState::Delivered => "DELIVERED",
         DeliveryState::Read => "READ",
         DeliveryState::Failed => "FAILED",
+        DeliveryState::Expired => "EXPIRED",
+        DeliveryState::Cancelled => "CANCELLED",
     }
 }
 

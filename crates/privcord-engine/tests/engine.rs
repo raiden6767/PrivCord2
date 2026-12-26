@@ -548,7 +548,7 @@ fn direct_texts_expire_after_restart_and_can_be_retried_explicitly() {
     assert_eq!(status(&a, &id), DeliveryState::Queued);
     a.core.tick();
     assert!(a.storage.outbox().unwrap().is_empty());
-    assert_eq!(status(&a, &id), DeliveryState::Failed);
+    assert_eq!(status(&a, &id), DeliveryState::Expired);
     assert_eq!(texts(&a, &bu), ["keep my text"]);
     a.core.retry_message(&id).unwrap();
     assert_eq!(
@@ -586,7 +586,7 @@ fn native_backup_keeps_a_direct_text_delivery_deadline() {
         Some(deadline)
     );
     restored.core.tick();
-    assert_eq!(status(&restored, &id), DeliveryState::Failed);
+    assert_eq!(status(&restored, &id), DeliveryState::Expired);
     assert!(restored.storage.outbox().unwrap().is_empty());
 }
 
@@ -622,7 +622,7 @@ fn native_backup_keeps_group_text_delivery_deadlines() {
     assert_eq!(pending[0].expires_at_ms, Some(deadline));
     restored.core.tick();
     assert!(restored.storage.outbox().unwrap().is_empty());
-    assert_eq!(status(&restored, &id), DeliveryState::Failed);
+    assert_eq!(status(&restored, &id), DeliveryState::Expired);
 }
 
 #[test]

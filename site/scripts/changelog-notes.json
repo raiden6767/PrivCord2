@@ -1,4 +1,12 @@
 {
+  "delivery-end-states": [
+    {
+      "title": "See when a send expired or was stopped",
+      "areas": ["android", "windows", "linux"],
+      "changed": "An expired message shows Expired, and a file you stop shows Stopped. Either status has a Retry action.",
+      "why": "You can tell when the delivery window ends or when you stopped a transfer."
+    }
+  ],
   "shared-attachment-quota": [
     {
       "title": "Concurrent files share one storage budget",

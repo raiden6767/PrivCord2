@@ -56,6 +56,27 @@ it('offers to stop a file that is sending and passes the file flag', async () =>
   host.remove();
 });
 
+it.each([
+  { state: 'EXPIRED', label: 'Expired' },
+  { state: 'CANCELLED', label: 'Stopped' },
+] as const)('shows $label and offers a manual retry', async ({ state, label }) => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const retry = vi.fn();
+  const item = message('ended', 'me', 'note.txt', true, { type: 'file', deliveryState: state, tick: state });
+  await act(async () => root.render(
+    <MessageList convId="ann" messages={[item]} isGroup={false} empty="" onRetry={retry}
+      onReply={() => undefined} loadFile={async () => null} />,
+  ));
+  const retryButton = host.querySelector<HTMLButtonElement>('button.delivery-indicator.failed');
+  expect(retryButton?.textContent).toBe(`${label} · Retry`);
+  await act(async () => retryButton!.click());
+  expect(retry).toHaveBeenCalledExactlyOnceWith('ended');
+  act(() => root.unmount());
+  host.remove();
+});
+
 it('counts every message that arrived together while the person reads older ones', async () => {
   const host = document.createElement('div');
   document.body.appendChild(host);

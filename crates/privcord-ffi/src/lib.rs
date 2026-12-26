@@ -557,6 +557,8 @@ pub enum Delivery {
     Delivered,
     Read,
     Failed,
+    Expired,
+    Cancelled,
 }
 
 impl From<DeliveryState> for Delivery {
@@ -567,6 +569,8 @@ impl From<DeliveryState> for Delivery {
             DeliveryState::Delivered => Self::Delivered,
             DeliveryState::Read => Self::Read,
             DeliveryState::Failed => Self::Failed,
+            DeliveryState::Expired => Self::Expired,
+            DeliveryState::Cancelled => Self::Cancelled,
         }
     }
 }

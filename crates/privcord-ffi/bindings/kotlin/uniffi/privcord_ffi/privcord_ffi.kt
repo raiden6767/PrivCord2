@@ -11227,7 +11227,9 @@ enum class Delivery {
     SENT,
     DELIVERED,
     READ,
-    FAILED;
+    FAILED,
+    EXPIRED,
+    CANCELLED;
 
     
 

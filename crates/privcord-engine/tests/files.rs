@@ -489,9 +489,10 @@ fn stopping_an_active_file_is_durable_and_keeps_the_attachment_for_retry() {
     }
     assert!(a.transport.drain().is_empty());
     assert!(a.storage.outbox().unwrap().is_empty());
-    assert_eq!(state_of(&a, &id), DeliveryState::Failed);
+    assert_eq!(state_of(&a, &id), DeliveryState::Cancelled);
 
     let mut a = start("alice-restarted", a.storage, a.secure, clock, false);
+    assert_eq!(state_of(&a, &id), DeliveryState::Cancelled);
     link(&mut [&mut a, &mut b], 0, 1);
     assert!(file_of(&b, &id).is_none());
     assert_eq!(file_of(&a, &id).unwrap().bytes, data);
@@ -595,7 +596,7 @@ fn a_file_stops_sending_after_expiry_even_if_cleanup_cannot_be_saved() {
     assert_eq!(state_of(&a, &id), DeliveryState::Sent);
     a.core.tick();
     assert!(a.storage.outbox().unwrap().is_empty());
-    assert_eq!(state_of(&a, &id), DeliveryState::Failed);
+    assert_eq!(state_of(&a, &id), DeliveryState::Expired);
     assert_eq!(file_of(&a, &id).unwrap().bytes, data);
 
     link(&mut [&mut a, &mut b], 0, 1);
@@ -643,7 +644,7 @@ fn a_group_file_deadline_survives_restart_and_preserves_partial_delivery() {
     pump(&mut [&mut a, &mut b, &mut c]);
     assert!(file_of(&c, &id).is_none());
     assert!(a.storage.outbox().unwrap().is_empty());
-    assert_eq!(state_of(&a, &id), DeliveryState::Failed);
+    assert_eq!(state_of(&a, &id), DeliveryState::Expired);
     assert_eq!(a.core.message_receipts(&id).len(), 1);
     assert_eq!(file_of(&a, &id).unwrap().bytes, data);
 }

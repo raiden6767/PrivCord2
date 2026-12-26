@@ -27,7 +27,37 @@ use std::{
 };
 
 /// The newest schema this build understands.
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
+
+// Replace the parent table without cascading deletes in outbox, files and reactions.
+const ADD_TERMINAL_DELIVERY_STATES: &str = "CREATE TABLE messages_v8 (
+    message_id TEXT PRIMARY KEY NOT NULL,
+    conversation TEXT NOT NULL,
+    client_message_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    client_created_at INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('text', 'file')),
+    transport TEXT NOT NULL CHECK (transport IN ('p2p', 'relay')),
+    delivery_state TEXT NOT NULL CHECK (
+        delivery_state IN ('QUEUED', 'SENT', 'DELIVERED', 'READ', 'FAILED', 'EXPIRED', 'CANCELLED')
+    ),
+    read_at INTEGER,
+    reply_id TEXT,
+    reply_author TEXT,
+    reply_preview TEXT,
+    deleted INTEGER NOT NULL DEFAULT 0
+);
+INSERT INTO messages_v8 (
+    message_id, conversation, client_message_id, sender_id, text, client_created_at, kind,
+    transport, delivery_state, read_at, reply_id, reply_author, reply_preview, deleted
+)
+SELECT message_id, conversation, client_message_id, sender_id, text, client_created_at, kind,
+    transport, delivery_state, read_at, reply_id, reply_author, reply_preview, deleted
+FROM messages;
+DROP TABLE messages;
+ALTER TABLE messages_v8 RENAME TO messages;
+CREATE INDEX idx_messages_conversation ON messages (conversation, client_created_at, message_id);";
 
 /// Each entry takes the database from version `index` to `index + 1`.
 const MIGRATIONS: &[&str] = &[
@@ -104,6 +134,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE files ADD COLUMN size INTEGER;",
     "ALTER TABLE outbox ADD COLUMN expires_at_ms INTEGER;",
     "ALTER TABLE outbox ADD COLUMN can_cancel_group_send INTEGER NOT NULL DEFAULT 0;",
+    ADD_TERMINAL_DELIVERY_STATES,
 ];
 
 /// Bytes in one row of `file_chunks`.
@@ -186,19 +217,46 @@ fn init(
             .enumerate()
             .skip(usize::try_from(version).map_err(unavailable)?)
         {
-            // One transaction per step: an interrupted or failing migration leaves the previous version intact.
-            let tx = conn.unchecked_transaction().map_err(unavailable)?;
-            tx.execute_batch(sql).map_err(|_| StorageError::Rejected)?;
-            tx.pragma_update(
-                None,
-                "user_version",
-                i64::try_from(i + 1).map_err(unavailable)?,
-            )
-            .map_err(unavailable)?;
-            tx.commit().map_err(unavailable)?;
+            migrate(conn, sql, i64::try_from(i + 1).map_err(unavailable)?)?;
         }
     }
     Ok(())
+}
+
+fn migrate(conn: &Connection, sql: &str, target: i64) -> Result<(), StorageError> {
+    let replaces_parent = sql == ADD_TERMINAL_DELIVERY_STATES;
+    if replaces_parent {
+        conn.pragma_update(None, "foreign_keys", false)
+            .map_err(unavailable)?;
+    }
+    let result = (|| {
+        // One transaction per step: an interrupted migration leaves the previous version intact.
+        let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+            .map_err(unavailable)?;
+        let current: i64 = tx
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(unavailable)?;
+        if current >= target {
+            return Ok(());
+        }
+        tx.execute_batch(sql).map_err(|_| StorageError::Rejected)?;
+        if replaces_parent
+            && tx
+                .prepare("PRAGMA foreign_key_check")
+                .and_then(|mut statement| statement.exists([]))
+                .map_err(unavailable)?
+        {
+            return Err(StorageError::Rejected);
+        }
+        tx.pragma_update(None, "user_version", target)
+            .map_err(unavailable)?;
+        tx.commit().map_err(unavailable)
+    })();
+    if replaces_parent {
+        conn.pragma_update(None, "foreign_keys", true)
+            .map_err(unavailable)?;
+    }
+    result
 }
 
 /// The first 16 bytes of every unencrypted SQLite file. An encrypted (SQLCipher) file starts with random bytes instead.
@@ -477,6 +535,8 @@ fn state_str(s: DeliveryState) -> &'static str {
         DeliveryState::Delivered => "DELIVERED",
         DeliveryState::Read => "READ",
         DeliveryState::Failed => "FAILED",
+        DeliveryState::Expired => "EXPIRED",
+        DeliveryState::Cancelled => "CANCELLED",
     }
 }
 
@@ -487,6 +547,8 @@ fn parse_state(s: &str) -> Option<DeliveryState> {
         "DELIVERED" => DeliveryState::Delivered,
         "READ" => DeliveryState::Read,
         "FAILED" => DeliveryState::Failed,
+        "EXPIRED" => DeliveryState::Expired,
+        "CANCELLED" => DeliveryState::Cancelled,
         _ => return None,
     })
 }
@@ -1419,5 +1481,61 @@ impl Storage for SqliteStorage {
             })
             .optional()
             .map_err(unavailable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn v7_delivery_upgrade_preserves_children_and_enforces_foreign_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v7.db");
+        let id = MessageId::new("old-file").unwrap();
+        {
+            let db = SqliteStorage::open_with(&path, &MIGRATIONS[..7]).unwrap();
+            db.lock()
+                .execute_batch(
+                    "INSERT INTO messages VALUES (
+                        'old-file', 'direct:bob', 'old-file', 'alice', 'a.txt', 100,
+                        'file', 'p2p', 'SENT', NULL, NULL, NULL, NULL, 0
+                    );
+                    INSERT INTO files (message_id, name, mime, bytes)
+                        VALUES ('old-file', 'a.txt', 'text/plain', X'61');
+                    INSERT INTO reactions VALUES ('old-file', 'bob', '👍');
+                    INSERT INTO outbox VALUES ('old-file', 'bob', 1, 200, 300, 0);",
+                )
+                .unwrap();
+        }
+
+        let db = SqliteStorage::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(db.outbox().unwrap().len(), 1);
+        assert_eq!(db.reactions().unwrap().len(), 1);
+        assert_eq!(db.file(&id).unwrap().unwrap().bytes, b"a");
+        for state in [DeliveryState::Expired, DeliveryState::Cancelled] {
+            db.apply(&[StorageOp::SetDelivery {
+                id: id.clone(),
+                state,
+                read_at: None,
+            }])
+            .unwrap();
+            assert_eq!(
+                db.messages()
+                    .unwrap()
+                    .first()
+                    .unwrap()
+                    .message
+                    .delivery_state,
+                state
+            );
+        }
+        db.apply(&[StorageOp::DeleteMessage(id.clone())]).unwrap();
+        assert!(db.outbox().unwrap().is_empty());
+        assert!(db.reactions().unwrap().is_empty());
+        assert!(db.file(&id).unwrap().is_none());
     }
 }

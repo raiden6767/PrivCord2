@@ -132,6 +132,8 @@ pub(crate) fn parse_delivery(s: &str) -> Option<DeliveryState> {
         "DELIVERED" => DeliveryState::Delivered,
         "READ" => DeliveryState::Read,
         "FAILED" => DeliveryState::Failed,
+        "EXPIRED" => DeliveryState::Expired,
+        "CANCELLED" => DeliveryState::Cancelled,
         _ => return None,
     })
 }

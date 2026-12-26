@@ -421,9 +421,17 @@ function DeliveryIndicator({
     DELIVERED: 'Delivered to at least one of their devices',
     READ: 'Read on at least one of their devices',
     FAILED: "Couldn't send. Click to try again",
+    EXPIRED: 'Delivery window expired. Click to try again',
+    CANCELLED: 'Sending stopped. Click to try again',
   };
   if (detail) titles[state] = `${titles[state]} · ${detail}`;
-  if (state === 'FAILED') {
+  const retryLabels: Partial<Record<DeliveryState, string>> = {
+    FAILED: 'Not delivered · Retry',
+    EXPIRED: 'Expired · Retry',
+    CANCELLED: 'Stopped · Retry',
+  };
+  const retryLabel = retryLabels[state];
+  if (retryLabel) {
     return (
       <button
         type="button"
@@ -433,7 +441,7 @@ function DeliveryIndicator({
         aria-label={titles[state]}
       >
         <AlertIcon size={13} />
-        <span className="delivery-failed-label">Not delivered · Retry</span>
+        <span className="delivery-failed-label">{retryLabel}</span>
       </button>
     );
   }

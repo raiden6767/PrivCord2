@@ -1297,6 +1297,8 @@ class RustChatEngine(
         Delivery.DELIVERED -> DeliveryState.DELIVERED
         Delivery.READ -> DeliveryState.READ
         Delivery.FAILED -> DeliveryState.FAILED
+        Delivery.EXPIRED -> DeliveryState.EXPIRED
+        Delivery.CANCELLED -> DeliveryState.CANCELLED
     }
 
     private fun stageOf(c: uniffi.privcord_ffi.ContactDto): com.duochat.app.data.ConnectionStage =

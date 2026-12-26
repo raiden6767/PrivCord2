@@ -279,7 +279,7 @@ fn group_text_expiry_preserves_partial_receipts_across_restart() {
         .flat_map(|(_, rows)| rows)
         .find(|row| row.message_id == id)
         .unwrap();
-    assert_eq!(row.delivery_state, DeliveryState::Failed);
+    assert_eq!(row.delivery_state, DeliveryState::Expired);
     assert_eq!(row.text, "meet at 9");
 
     a.core.retry_message(&id).unwrap();
