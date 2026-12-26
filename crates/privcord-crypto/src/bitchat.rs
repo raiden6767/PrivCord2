@@ -1,14 +1,19 @@
-//! Signed, uncompressed public packets for BitChat Android v2.2.0.
+//! Signed public packets for BitChat Android v2.2.0.
 //! Only the public announcement and text formats participate in this profile.
 
+use flate2::{Decompress, FlushDecompress, Status};
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 const ANNOUNCE: u8 = 1;
 const TEXT: u8 = 2;
 const HAS_RECIPIENT: u8 = 1;
 const HAS_SIGNATURE: u8 = 2;
+const IS_COMPRESSED: u8 = 4;
 const BROADCAST: [u8; 8] = [0xff; 8];
 const MAX_PAYLOAD: usize = 4_096;
 // Older transceivers can re-compress packets when reconstructing the signature preimage.
@@ -43,13 +48,31 @@ struct Packet<'a> {
     timestamp: u64,
     sender: [u8; 8],
     recipient: Option<[u8; 8]>,
-    payload: &'a [u8],
+    wire_payload: &'a [u8],
+    compressed: bool,
 }
 
 fn take<'a, const N: usize>(input: &mut &'a [u8]) -> Option<&'a [u8; N]> {
     let (chunk, rest) = input.split_first_chunk()?;
     *input = rest;
     Some(chunk)
+}
+
+fn read_size(version: u8, input: &mut &[u8]) -> Option<usize> {
+    match version {
+        1 => Some(usize::from(u16::from_be_bytes(*take(input)?))),
+        2 => usize::try_from(u32::from_be_bytes(*take(input)?)).ok(),
+        _ => None,
+    }
+}
+
+fn inflate_exact(input: &[u8], output: &mut [u8], expected: usize, zlib: bool) -> bool {
+    let mut decoder = Decompress::new(zlib);
+    matches!(
+        decoder.decompress(input, output, FlushDecompress::Finish),
+        Ok(Status::StreamEnd)
+    ) && decoder.total_in() == input.len() as u64
+        && decoder.total_out() == expected as u64
 }
 
 fn pad(mut bytes: Vec<u8>) -> Vec<u8> {
@@ -78,14 +101,12 @@ impl<'a> Packet<'a> {
             return None;
         }
         let &[flags] = take(&mut input)?;
-        if flags & HAS_SIGNATURE == 0 || flags & !(HAS_RECIPIENT | HAS_SIGNATURE) != 0 {
+        if flags & HAS_SIGNATURE == 0
+            || flags & !(HAS_RECIPIENT | HAS_SIGNATURE | IS_COMPRESSED) != 0
+        {
             return None;
         }
-        let len = match version {
-            1 => usize::from(u16::from_be_bytes(*take(&mut input)?)),
-            2 => usize::try_from(u32::from_be_bytes(*take(&mut input)?)).ok()?,
-            _ => return None,
-        };
+        let len = read_size(version, &mut input)?;
         if len == 0 || len > MAX_PAYLOAD {
             return None;
         }
@@ -114,20 +135,42 @@ impl<'a> Packet<'a> {
                 timestamp,
                 sender,
                 recipient,
-                payload,
+                wire_payload: payload,
+                compressed: flags & IS_COMPRESSED != 0,
             },
             signature,
         ))
     }
 
+    fn payload(&self) -> Option<Cow<'a, [u8]>> {
+        if !self.compressed {
+            return Some(Cow::Borrowed(self.wire_payload));
+        }
+        let mut input = self.wire_payload;
+        let expected = read_size(self.version, &mut input)?;
+        if !(1..=MAX_PAYLOAD).contains(&expected) || input.is_empty() {
+            return None;
+        }
+        // The extra byte lets the decoder detect a stream longer than its advertised size.
+        let mut output = vec![0; expected + 1];
+        if !inflate_exact(input, &mut output, expected, false)
+            && !inflate_exact(input, &mut output, expected, true)
+        {
+            return None;
+        }
+        output.truncate(expected);
+        Some(Cow::Owned(output))
+    }
+
     fn encode(&self, ttl: u8, signature: Option<&[u8]>) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(16 + 16 + self.payload.len() + 64);
+        let mut bytes = Vec::with_capacity(16 + 16 + self.wire_payload.len() + 64);
         bytes.extend([self.version, self.kind, ttl]);
         bytes.extend(self.timestamp.to_be_bytes());
         let flags = (u8::from(self.recipient.is_some()) * HAS_RECIPIENT)
-            | (u8::from(signature.is_some()) * HAS_SIGNATURE);
+            | (u8::from(signature.is_some()) * HAS_SIGNATURE)
+            | (u8::from(self.compressed) * IS_COMPRESSED);
         bytes.push(flags);
-        let len = u16::try_from(self.payload.len()).unwrap_or_default();
+        let len = u16::try_from(self.wire_payload.len()).unwrap_or_default();
         if self.version == 1 {
             bytes.extend(len.to_be_bytes());
         } else {
@@ -137,7 +180,7 @@ impl<'a> Packet<'a> {
         if let Some(recipient) = self.recipient {
             bytes.extend(recipient);
         }
-        bytes.extend(self.payload);
+        bytes.extend(self.wire_payload);
         if let Some(signature) = signature {
             bytes.extend(signature);
         }
@@ -162,7 +205,8 @@ fn announcement(packet: &Packet<'_>, signature: &[u8; 64]) -> Option<PublicPeer>
     if packet.kind != ANNOUNCE {
         return None;
     }
-    let mut rest = packet.payload;
+    let payload = packet.payload()?;
+    let mut rest = payload.as_ref();
     let (mut nickname, mut noise_key, mut signing_key) = (None, None, None);
     while !rest.is_empty() {
         let &[tag, len] = take(&mut rest)?;
@@ -189,7 +233,11 @@ fn announcement(packet: &Packet<'_>, signature: &[u8; 64]) -> Option<PublicPeer>
 }
 
 /// Only a known, previously verified peer may produce a text result.
-pub fn verify_public_text<'a>(bytes: &'a [u8], peer: &PublicPeer, now_ms: u64) -> Option<&'a str> {
+pub fn verify_public_text<'a>(
+    bytes: &'a [u8],
+    peer: &PublicPeer,
+    now_ms: u64,
+) -> Option<Cow<'a, str>> {
     let (packet, signature) = Packet::decode(bytes, now_ms)?;
     public_text(&packet, signature, peer)
 }
@@ -198,12 +246,15 @@ fn public_text<'a>(
     packet: &Packet<'a>,
     signature: &[u8; 64],
     peer: &PublicPeer,
-) -> Option<&'a str> {
+) -> Option<Cow<'a, str>> {
     if packet.kind != TEXT || packet.sender != peer.id() {
         return None;
     }
     packet.verify(&peer.signing_key, signature)?;
-    std::str::from_utf8(packet.payload).ok()
+    match packet.payload()? {
+        Cow::Borrowed(bytes) => std::str::from_utf8(bytes).ok().map(Cow::Borrowed),
+        Cow::Owned(bytes) => String::from_utf8(bytes).ok().map(Cow::Owned),
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -211,7 +262,7 @@ pub enum PublicEvent<'a> {
     Announcement(PublicPeer),
     Text {
         sender: [u8; 8],
-        text: &'a str,
+        text: Cow<'a, str>,
         timestamp_ms: u64,
         id: [u8; 32],
     },
@@ -381,7 +432,8 @@ fn encode_local(
         timestamp,
         sender: peer_id(noise_key),
         recipient: None,
-        payload,
+        wire_payload: payload,
+        compressed: false,
     };
     let signature = signer.sign(&packet.encode(0, None));
     Some(packet.encode(7, Some(signature.as_ref())))
@@ -422,14 +474,20 @@ mod tests {
         let peer = verify_announcement(&wire, NOW).unwrap();
         assert_eq!(peer.nickname, "Alice");
         let mut text = encode_public_text("Hello", &NOISE, &signer, NOW).unwrap();
-        assert_eq!(verify_public_text(&text, &peer, NOW), Some("Hello"));
+        assert_eq!(
+            verify_public_text(&text, &peer, NOW).as_deref(),
+            Some("Hello")
+        );
         let wrong = Ed25519KeyPair::from_seed_unchecked(&[0x41; 32]).unwrap();
         let from_other_key = encode_public_text("Hello", &NOISE, &wrong, NOW).unwrap();
         assert!(verify_public_text(&from_other_key, &peer, NOW).is_none());
         assert!(verify_public_text(&text, &peer, NOW + MAX_CLOCK_SKEW_MS + 1).is_none());
         // BitChat relays can change TTL without changing the signed payload.
         text[2] = 3;
-        assert_eq!(verify_public_text(&text, &peer, NOW), Some("Hello"));
+        assert_eq!(
+            verify_public_text(&text, &peer, NOW).as_deref(),
+            Some("Hello")
+        );
         text[22] ^= 1;
         assert!(verify_public_text(&text, &peer, NOW).is_none());
     }
@@ -451,8 +509,8 @@ mod tests {
         assert!(r.receive(&changed_key, NOW + 1).is_none());
         assert!(matches!(
             r.receive(&message, NOW + 1),
-            Some(PublicEvent::Text { sender, text: "hello", timestamp_ms: NOW, .. })
-                if sender == peer_id(&NOISE)
+            Some(PublicEvent::Text { sender, text, timestamp_ms: NOW, .. })
+                if sender == peer_id(&NOISE) && text == "hello"
         ));
         message[2] = 3;
         assert!(r.receive(&message, NOW + 1).is_none());
@@ -481,6 +539,69 @@ mod tests {
     }
 
     #[test]
+    fn signed_public_text_accepts_bounded_deflate_with_the_original_wire_bytes() {
+        // Default-level DEFLATE from zlib for the expected text below, without its zlib wrapper.
+        let raw = [
+            0xf3, 0x48, 0xcd, 0xc9, 0xc9, 0x57, 0x48, 0x2b, 0xca, 0xcf, 0x55, 0x48, 0xcc, 0x53,
+            0xc8, 0x4f, 0x4b, 0xcb, 0x4c, 0xce, 0x4c, 0xcc, 0xd1, 0x2d, 0xce, 0xac, 0x4a, 0x4d,
+            0x51, 0x28, 0x28, 0x4d, 0xca, 0xc9, 0x4c, 0x56, 0x28, 0x49, 0xad, 0x28, 0xd1, 0x53,
+            0xf0, 0x18, 0x22, 0x2a, 0x5d, 0xf3, 0x52, 0xf4, 0x00,
+        ];
+        let expected = "Hello from an official-sized public text. ".repeat(5) + "End.";
+        let signer = signer();
+        let announce = encode_announcement("Alice", &NOISE, &signer, NOW).unwrap();
+        let peer = verify_announcement(&announce, NOW).unwrap();
+        let encode = |version, len: u16, compressed: &[u8]| {
+            let mut wire_payload = if version == 1 {
+                len.to_be_bytes().to_vec()
+            } else {
+                u32::from(len).to_be_bytes().to_vec()
+            };
+            wire_payload.extend_from_slice(compressed);
+            let packet = Packet {
+                version,
+                kind: TEXT,
+                timestamp: NOW,
+                sender: peer.id(),
+                recipient: None,
+                wire_payload: &wire_payload,
+                compressed: true,
+            };
+            let signature = signer.sign(&packet.encode(0, None));
+            packet.encode(7, Some(signature.as_ref()))
+        };
+
+        let wire = encode(1, 214, &raw);
+        let mut receiver = PublicReceiver::default();
+        assert!(receiver.receive(&announce, NOW).is_some());
+        assert!(matches!(
+            receiver.receive(&wire, NOW),
+            Some(PublicEvent::Text { text, .. }) if text == expected
+        ));
+        let mut relayed = wire.clone();
+        relayed[2] = 3;
+        assert!(receiver.receive(&relayed, NOW).is_none());
+        relayed[30] ^= 1;
+        assert!(verify_public_text(&relayed, &peer, NOW).is_none());
+
+        let wrapped = [&[0x78, 0x9c][..], &raw, &[0x95, 0xbe, 0x4d, 0x40]].concat();
+        let wire = encode(2, 214, &wrapped);
+        assert_eq!(
+            verify_public_text(&wire, &peer, NOW).as_deref(),
+            Some(expected.as_str())
+        );
+
+        for len in [0, 213, 215, 4097] {
+            let wire = encode(1, len, &raw);
+            assert!(verify_public_text(&wire, &peer, NOW).is_none());
+        }
+        for invalid in [&raw[..raw.len() - 1], &[&raw[..], &[0]].concat()] {
+            let wire = encode(1, 214, invalid);
+            assert!(verify_public_text(&wire, &peer, NOW).is_none());
+        }
+    }
+
+    #[test]
     fn v2_public_wire_handles_both_broadcast_forms_and_refuses_unsupported_frames() {
         let signer = signer();
         let peer = verify_announcement(
@@ -494,7 +615,8 @@ mod tests {
             timestamp: NOW,
             sender: peer.id(),
             recipient: Some(BROADCAST),
-            payload: b"hello",
+            wire_payload: b"hello",
+            compressed: false,
         };
         let preimage = packet.encode(0, None);
         // Android v2.2.0 BinaryProtocol: version/type, TTL zero, big-endian timestamp, flags and length.
@@ -505,8 +627,14 @@ mod tests {
         assert_eq!(preimage.len(), 256);
         let sig = signer.sign(&preimage);
         let mut wire = packet.encode(7, Some(sig.as_ref()));
-        assert_eq!(verify_public_text(&wire, &peer, NOW), Some("hello"));
-        assert_eq!(verify_public_text(&wire[..101], &peer, NOW), Some("hello"));
+        assert_eq!(
+            verify_public_text(&wire, &peer, NOW).as_deref(),
+            Some("hello")
+        );
+        assert_eq!(
+            verify_public_text(&wire[..101], &peer, NOW).as_deref(),
+            Some("hello")
+        );
         wire[255] ^= 1;
         assert!(verify_public_text(&wire, &peer, NOW).is_none());
         wire.truncate(101);

@@ -1,4 +1,12 @@
 {
+  "bitchat-compressed-receive": [
+    {
+      "title": "Support compressed BitChat public packets",
+      "areas": ["android"],
+      "changed": "The experimental packet adapter can read signed public messages compressed by BitChat.",
+      "why": "Official clients can compress longer messages before sending them."
+    }
+  ],
   "delivery-end-states": [
     {
       "title": "See when a send expired or was stopped",
