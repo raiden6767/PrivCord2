@@ -1,5 +1,5 @@
 //! Signed public packets for BitChat Android v2.2.0.
-//! Only the public announcement and text formats participate in this profile.
+//! The public profile accepts announcement and text packets, including fragmented delivery.
 
 use flate2::{Decompress, FlushDecompress, Status};
 use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
@@ -11,6 +11,7 @@ use std::{
 
 const ANNOUNCE: u8 = 1;
 const TEXT: u8 = 2;
+const FRAGMENT: u8 = 0x20;
 const HAS_RECIPIENT: u8 = 1;
 const HAS_SIGNATURE: u8 = 2;
 const IS_COMPRESSED: u8 = 4;
@@ -26,6 +27,9 @@ pub const MAX_PUBLIC_PACKET_BYTES: usize = 16 + 8 + 8 + MAX_PAYLOAD + 64 + 255;
 const MAX_CLOCK_SKEW_MS: u64 = 10 * 60 * 1_000;
 const MAX_PUBLIC_PEERS: usize = 256;
 const MAX_SEEN_TEXTS: usize = 4_096;
+const MAX_FRAGMENT_SETS: usize = 16;
+const MAX_PUBLIC_FRAGMENTS: usize = 32;
+const FRAGMENT_WINDOW_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicPeer {
@@ -153,7 +157,8 @@ impl BlePublicStream {
             let Some(frame) = bytes.get(..length) else {
                 break;
             };
-            if matches!(frame.get(1), Some(&ANNOUNCE | &TEXT)) && !offer(frame.to_vec()) {
+            if matches!(frame.get(1), Some(&ANNOUNCE | &TEXT | &FRAGMENT)) && !offer(frame.to_vec())
+            {
                 return false;
             }
             offset += length;
@@ -186,12 +191,17 @@ fn pad(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 impl<'a> Packet<'a> {
-    fn decode(mut input: &'a [u8], now_ms: u64) -> Option<(Self, &'a [u8; 64])> {
+    fn decode(input: &'a [u8], now_ms: u64) -> Option<(Self, &'a [u8; 64])> {
+        let (packet, signature) = Self::decode_wire(input, now_ms)?;
+        Some((packet, signature?))
+    }
+
+    fn decode_wire(mut input: &'a [u8], now_ms: u64) -> Option<(Self, Option<&'a [u8; 64]>)> {
         if input.len() > MAX_PUBLIC_PACKET_BYTES {
             return None;
         }
         let &[version, kind, _ttl] = take(&mut input)?;
-        if !matches!(kind, ANNOUNCE | TEXT) {
+        if !matches!(kind, ANNOUNCE | TEXT | FRAGMENT) {
             return None;
         }
         let timestamp = u64::from_be_bytes(*take(&mut input)?);
@@ -199,7 +209,8 @@ impl<'a> Packet<'a> {
             return None;
         }
         let &[flags] = take(&mut input)?;
-        if flags & HAS_SIGNATURE == 0
+        let signed = flags & HAS_SIGNATURE != 0;
+        if signed != matches!(kind, ANNOUNCE | TEXT)
             || flags & !(HAS_RECIPIENT | HAS_SIGNATURE | IS_COMPRESSED) != 0
         {
             return None;
@@ -219,7 +230,11 @@ impl<'a> Packet<'a> {
             None
         };
         let (payload, mut remainder) = input.split_at_checked(len)?;
-        let signature = take(&mut remainder)?;
+        let signature = if signed {
+            Some(take(&mut remainder)?)
+        } else {
+            None
+        };
         if !remainder.is_empty() {
             let count = u8::try_from(remainder.len()).ok()?;
             if !remainder.iter().all(|byte| *byte == count) {
@@ -366,12 +381,21 @@ pub enum PublicEvent<'a> {
     },
 }
 
+struct FragmentSet {
+    kind: u8,
+    timestamp: u64,
+    started: u64,
+    bytes: usize,
+    pieces: Vec<Option<Vec<u8>>>,
+}
+
 /// Bounded receive state for one BitChat session, separate from native contacts and queues.
 #[derive(Default)]
 pub struct PublicReceiver {
     peers: BTreeMap<[u8; 8], (PublicPeer, u64)>,
     seen: BTreeSet<(u64, [u8; 64])>,
     latest_clock: u64,
+    fragments: BTreeMap<([u8; 8], [u8; 8]), FragmentSet>,
 }
 
 impl std::fmt::Debug for PublicReceiver {
@@ -380,6 +404,7 @@ impl std::fmt::Debug for PublicReceiver {
             .debug_struct("PublicReceiver")
             .field("peer_count", &self.peers.len())
             .field("recent_text_count", &self.seen.len())
+            .field("fragment_sets", &self.fragments.len())
             .finish()
     }
 }
@@ -393,7 +418,90 @@ impl PublicReceiver {
         // A wall-clock rollback must not make previously expired packets eligible again.
         self.latest_clock = self.latest_clock.max(now_ms);
         let now = self.latest_clock;
+        if bytes.get(1) == Some(&FRAGMENT) {
+            let (fragment, _) = Packet::decode_wire(bytes, now)?;
+            let (wire, kind) = self.add_fragment(&fragment, now)?;
+            let (packet, signature) = Packet::decode(&wire, now)?;
+            if packet.sender != fragment.sender
+                || packet.timestamp != fragment.timestamp
+                || packet.kind != kind
+            {
+                return None;
+            }
+            return Some(match self.receive_signed(packet, signature, now)? {
+                PublicEvent::Announcement(peer) => PublicEvent::Announcement(peer),
+                PublicEvent::Text {
+                    sender,
+                    text,
+                    timestamp_ms,
+                    id,
+                } => PublicEvent::Text {
+                    sender,
+                    text: Cow::Owned(text.into_owned()),
+                    timestamp_ms,
+                    id,
+                },
+            });
+        }
         let (packet, signature) = Packet::decode(bytes, now)?;
+        self.receive_signed(packet, signature, now)
+    }
+
+    fn add_fragment(&mut self, fragment: &Packet<'_>, now: u64) -> Option<(Vec<u8>, u8)> {
+        let payload = fragment.payload()?;
+        let mut data = payload.as_ref();
+        let id = *take::<8>(&mut data)?;
+        let index = usize::from(u16::from_be_bytes(*take(&mut data)?));
+        let total = usize::from(u16::from_be_bytes(*take(&mut data)?));
+        let &[kind] = take(&mut data)?;
+        if !matches!(kind, ANNOUNCE | TEXT)
+            || !(2..=MAX_PUBLIC_FRAGMENTS).contains(&total)
+            || index >= total
+            || data.is_empty()
+        {
+            return None;
+        }
+
+        self.fragments
+            .retain(|_, set| now.saturating_sub(set.started) < FRAGMENT_WINDOW_MS);
+        let key = (fragment.sender, id);
+        if self.fragments.len() >= MAX_FRAGMENT_SETS && !self.fragments.contains_key(&key) {
+            return None;
+        }
+        let set = self.fragments.entry(key).or_insert_with(|| FragmentSet {
+            kind,
+            timestamp: fragment.timestamp,
+            started: now,
+            bytes: 0,
+            pieces: vec![None; total],
+        });
+        if set.kind != kind || set.timestamp != fragment.timestamp || set.pieces.len() != total {
+            return None;
+        }
+        let slot = set.pieces.get_mut(index)?;
+        if slot.is_some() || set.bytes + data.len() > MAX_PUBLIC_PACKET_BYTES {
+            return None;
+        }
+        *slot = Some(data.to_vec());
+        set.bytes += data.len();
+        if set.pieces.iter().any(Option::is_none) {
+            return None;
+        }
+
+        let set = self.fragments.remove(&key)?;
+        let mut wire = Vec::with_capacity(set.bytes);
+        for piece in set.pieces.into_iter().flatten() {
+            wire.extend(piece);
+        }
+        Some((wire, set.kind))
+    }
+
+    fn receive_signed<'a>(
+        &mut self,
+        packet: Packet<'a>,
+        signature: &'a [u8; 64],
+        now: u64,
+    ) -> Option<PublicEvent<'a>> {
         if packet.kind == ANNOUNCE {
             let peer = announcement(&packet, signature)?;
             if let Some((prior, timestamp)) = self.peers.get(&packet.sender) {
@@ -547,6 +655,78 @@ mod tests {
 
     fn signer() -> Ed25519KeyPair {
         Ed25519KeyPair::from_seed_unchecked(&[0x42; 32]).unwrap()
+    }
+
+    #[test]
+    fn public_fragments_reassemble_out_of_order_and_still_require_the_inner_signature() {
+        let signer = signer();
+        let announcement = encode_announcement("Alice", &NOISE, &signer, NOW).unwrap();
+        let text = "a".repeat(600);
+        let mut signed = encode_local(TEXT, text.as_bytes(), &NOISE, &signer, NOW).unwrap();
+        let unpadded = frame_length(&signed).unwrap();
+        signed.truncate(unpadded);
+
+        let fragment = |sender, index: u16, total: u16, part: &[u8]| {
+            let mut payload = Vec::from(*b"fragment");
+            payload.extend_from_slice(&index.to_be_bytes());
+            payload.extend_from_slice(&total.to_be_bytes());
+            payload.push(TEXT);
+            payload.extend_from_slice(part);
+            Packet {
+                version: 1,
+                kind: FRAGMENT,
+                timestamp: NOW,
+                sender,
+                recipient: None,
+                wire_payload: &payload,
+                compressed: false,
+            }
+            .encode(4, None)
+        };
+        let sender = peer_id(&NOISE);
+        let first = fragment(sender, 0, 2, &signed[..400]);
+        let second = fragment(sender, 1, 2, &signed[400..]);
+        let mut receiver = PublicReceiver::default();
+        receiver.receive(&announcement, NOW).unwrap();
+        assert!(receiver.receive(&second, NOW).is_none());
+        assert!(receiver.receive(&second, NOW).is_none());
+        assert!(receiver
+            .receive(&fragment(sender, 0, 3, b"conflict"), NOW)
+            .is_none());
+        assert!(matches!(
+            receiver.receive(&first, NOW),
+            Some(PublicEvent::Text { text: received, .. }) if received == text
+        ));
+        assert!(receiver.receive(&first, NOW).is_none());
+        assert!(receiver.receive(&second, NOW).is_none());
+
+        // Exercise the same packet admission used by Android GATT.
+        let mut receiver = PublicReceiver::default();
+        let mut stream = BlePublicStream::default();
+        let mut delivered = Vec::new();
+        let wire = [announcement.as_slice(), &second, &first].concat();
+        for value in wire.chunks(31) {
+            assert!(stream.push(value, |frame| {
+                if let Some(PublicEvent::Text { text, .. }) = receiver.receive(&frame, NOW) {
+                    delivered.push(text.into_owned());
+                }
+                true
+            }));
+        }
+        assert_eq!(delivered, [text]);
+
+        let mut receiver = PublicReceiver::default();
+        receiver.receive(&announcement, NOW).unwrap();
+        assert!(receiver.receive(&first, NOW).is_none());
+        assert!(receiver
+            .receive(&second, NOW + FRAGMENT_WINDOW_MS)
+            .is_none());
+        signed[30] ^= 1;
+        let corrupted = fragment(sender, 0, 2, &signed[..400]);
+        assert!(receiver
+            .receive(&corrupted, NOW + FRAGMENT_WINDOW_MS)
+            .is_none());
+        assert!(receiver.fragments.is_empty());
     }
 
     #[test]

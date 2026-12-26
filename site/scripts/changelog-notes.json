@@ -1,4 +1,12 @@
 {
+  "bitchat-public-fragment-receive": [
+    {
+      "title": "Receive longer public BitChat messages",
+      "areas": ["android"],
+      "changed": "Nearby BitChat can assemble incoming public messages that were split across mesh packets.",
+      "why": "Some nearby clients split larger messages before sending them over Bluetooth."
+    }
+  ],
   "bitchat-nearby-android": [
     {
       "title": "Try Nearby BitChat on Android",

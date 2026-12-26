@@ -22,12 +22,14 @@
 - `d9514ed` adds bounded BitChat BLE frame assembly. Seven FFI tests passed, including split and coalesced values, isolation across links, invalid lengths and queue backpressure. Kotlin bindings were regenerated and focused Clippy passed. The previous [codec revision's CI](https://github.com/raiden6767/PrivCord2/actions/runs/51880601391) passed Android unit tests, emulator launch, TypeScript build and hosted desktop checks.
 - Android BitChat has a separate sealed signing identity and a bounded Rust packet interface. Its per-link BLE stream can assemble split and coalesced characteristic values before signature verification. Private relay server admission and credential-free signed provisioning probes are in place. Ordinary routes stay paused when the private mode has no configured profile.
 
+- `ac29157` enables the explicit foreground Nearby BitChat room on Android. All eight CI jobs passed, including Android unit tests and APK build, emulator launch, Windows installer, and hosted desktop. [Source CI](https://github.com/raiden6767/PrivCord2/actions/runs/51881885987)
+
 ## Android test build
 
-- The signed v0.1.2 test APKs use application ID `com.duochat.app.privcord2` and source commit `0eff9df4d71a820980103c2a91e73f0a5679e721`. Both v2 signatures, manifest IDs, embedded Rust libraries and SHA-256 checksums were verified. These builds use the repository's test certificate. [APK artifact](https://github.com/raiden6767/PrivCord2/actions/runs/51879739324/artifacts/17885831031) · [Source CI](https://github.com/raiden6767/PrivCord2/actions/runs/51879734446)
-- Cloud copies are under `/workspace/shared/downloads/PrivCord2-0eff9df/` along with `SOURCE_COMMIT`, `SHA256SUMS`, manifest and signer reports. The GitHub artifact has a three-day retention period.
-- ARM64 SHA-256 `d084d17fbb80021d9fa411017c34a3517fb868d7a76ace3b9e8db25a6ecbaa48`.
-- ARMv7 SHA-256 `7a16a6dde564728b7a626cb008dd373db39c9a72b6b59d2f125966ec2ed55845`.
+- The signed v0.1.3 test APKs use application ID `com.duochat.app.privcord2` and source commit `ac29157d6a06f7ef271bd6dead6c2c21285cfb10`. Both v2 signatures, manifest IDs, embedded Rust libraries, and SHA-256 checksums were verified. These APKs use the repository test certificate. [APK artifact](https://github.com/raiden6767/PrivCord2/actions/runs/51881892176/artifacts/17886690611) · [Source CI](https://github.com/raiden6767/PrivCord2/actions/runs/51881885987)
+- Cloud copies are under `/workspace/shared/downloads/PrivCord2-ac29157/` with `SOURCE_COMMIT`, `SHA256SUMS`, and manifest and signature reports. The GitHub artifact has a three-day retention period.
+- ARM64 SHA-256 `a01dce7b10576f4ba18ff0a8071d1bc79068a9da141689d322c7180c8ef8b43d`.
+- ARMv7 SHA-256 `fdb98136ecdb2ee35b8953220e4d1f05c3e48c54177096279e1ef24cc289f26a`.
 - At release acceptance, run the [Android-only workflow](https://github.com/raiden6767/PrivCord2/actions/workflows/test-builds.yml) from the verified `main` commit with `android_only=true` and `publish=false`. Confirm the run head, verify the signatures and manifest, and deliver the APK and its checksum.
 
 ## Remaining implementation and acceptance
