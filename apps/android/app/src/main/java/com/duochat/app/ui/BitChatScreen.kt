@@ -74,6 +74,7 @@ private data class NearbyLine(
     val text: String,
     val time: Long,
     val own: Boolean = false,
+    val delivered: Boolean = false,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -152,6 +153,13 @@ internal fun BitChatScreen(
                         NearbyLine(it.id, it.sender, it.text, it.receivedAtMs.toLong())
                     }).distinctBy { it.id }.takeLast(HISTORY_LIMIT)
                     unreadPeers = unreadPeers.intersect(privateMessages.mapNotNull { it.address }.toSet())
+                }
+                if (update.receipts.isNotEmpty()) {
+                    val delivered = update.receipts.mapTo(mutableSetOf()) { it.peer to it.messageId }
+                    privateMessages = privateMessages.map { line ->
+                        val acknowledged = line.address?.let { (it to line.id) in delivered } == true
+                        if (line.own && acknowledged) line.copy(delivered = true) else line
+                    }
                 }
                 if (update.privateWriteFailed) {
                     error = "A private Bluetooth packet could not be sent. Check the connection and try again."
@@ -317,11 +325,15 @@ internal fun BitChatScreen(
                             description = if (peer == null) "Send publicly" else "Send privately",
                             onClick = {
                                 val text = draft
-                                val accepted = runCatching {
-                                    if (peer == null) room?.sendPublic(text) == true else room?.sendPrivate(peer, text) == true
-                                }.getOrDefault(false)
-                                if (accepted) {
-                                    val line = NearbyLine(UUID.randomUUID().toString(), peer, text, System.currentTimeMillis(), own = true)
+                                val acceptedId = runCatching {
+                                    if (peer != null) {
+                                        room?.sendPrivate(peer, text)
+                                    } else {
+                                        UUID.randomUUID().toString().takeIf { room?.sendPublic(text) == true }
+                                    }
+                                }.getOrNull()
+                                if (acceptedId != null) {
+                                    val line = NearbyLine(acceptedId, peer, text, System.currentTimeMillis(), own = true)
                                     if (peer == null) publicMessages = (publicMessages + line).takeLast(HISTORY_LIMIT)
                                     else privateMessages = (privateMessages + line).takeLast(HISTORY_LIMIT)
                                     draft = ""
@@ -390,8 +402,13 @@ private fun NearbyBubble(line: NearbyLine, sender: String?) {
                     Text(sender, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                 }
                 Text(line.text, style = MaterialTheme.typography.bodyLarge)
+                val delivery = when {
+                    !line.own -> null
+                    line.delivered -> "Delivered"
+                    else -> "Queued"
+                }
                 Text(
-                    if (line.own) "${formatTime(line.time)} · Queued" else formatTime(line.time),
+                    listOfNotNull(formatTime(line.time), delivery).joinToString(" · "),
                     style = MaterialTheme.typography.labelSmall,
                     color = ink.copy(alpha = 0.8f),
                     modifier = Modifier.align(Alignment.End),

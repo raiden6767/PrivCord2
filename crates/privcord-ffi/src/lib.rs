@@ -35,8 +35,8 @@ use zeroize::Zeroizing;
 
 mod bitchat;
 pub use bitchat::{
-    BitChatDirectedPacket, BitChatKeyCallbacks, BitChatNearbyMessage, BitChatNearbyPeer,
-    BitChatPublicMessage, BitChatSession,
+    BitChatDeliveryReceipt, BitChatDirectedPacket, BitChatKeyCallbacks, BitChatNearbyMessage,
+    BitChatNearbyPeer, BitChatPublicMessage, BitChatSession,
 };
 
 uniffi::setup_scaffolding!();

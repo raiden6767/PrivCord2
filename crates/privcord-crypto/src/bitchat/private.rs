@@ -210,7 +210,8 @@ impl std::fmt::Debug for PrivateText {
     }
 }
 
-const PRIVATE_TEXT: u8 = 1;
+const PRIVATE_TEXT: u8 = 0x01;
+const DELIVERED: u8 = 0x03;
 
 impl PrivateText {
     fn encode(&self) -> Option<Vec<u8>> {
@@ -251,6 +252,13 @@ impl PrivateText {
     }
 }
 
+/// An authenticated BitChat application payload supported by this session.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PrivatePayload {
+    Text(PrivateText),
+    Delivered(String),
+}
+
 /// A peer-authenticated Noise session with bounded, out-of-order receive.
 pub struct PrivateTransport {
     cipher: StatelessTransportState,
@@ -274,8 +282,31 @@ impl PrivateTransport {
         self.seal(&text.encode()?)
     }
 
+    pub fn seal_delivered(&mut self, message_id: &str) -> Option<Vec<u8>> {
+        if !(1..=usize::from(u8::MAX)).contains(&message_id.len()) {
+            return None;
+        }
+        let mut plaintext = vec![DELIVERED];
+        plaintext.extend_from_slice(message_id.as_bytes());
+        self.seal(&plaintext)
+    }
+
+    pub fn open_payload(&mut self, packet: &[u8]) -> Option<PrivatePayload> {
+        let plaintext = self.open(packet)?;
+        match plaintext.split_first()? {
+            (&PRIVATE_TEXT, _) => PrivateText::decode(&plaintext).map(PrivatePayload::Text),
+            (&DELIVERED, id) if (1..=usize::from(u8::MAX)).contains(&id.len()) => Some(
+                PrivatePayload::Delivered(std::str::from_utf8(id).ok()?.into()),
+            ),
+            _ => None,
+        }
+    }
+
     pub fn open_text(&mut self, packet: &[u8]) -> Option<PrivateText> {
-        PrivateText::decode(&self.open(packet)?)
+        if let PrivatePayload::Text(text) = self.open_payload(packet)? {
+            return Some(text);
+        }
+        None
     }
 
     // The wire value carries a 32-bit big-endian nonce and the authenticated
@@ -396,6 +427,21 @@ mod tests {
         assert!(b.open_text(&wire).is_none());
         let duplicate = a.seal(b"\x01\x00\x01x\x00\x01y\x01\x01z").unwrap();
         assert!(b.open_text(&duplicate).is_none());
+    }
+
+    #[test]
+    fn delivery_acknowledgments_use_the_official_type_and_message_id() {
+        let (mut a, mut b) = sessions();
+        let wire = a.seal_delivered("msg-1").unwrap();
+        assert_eq!(b.open(&wire).unwrap(), b"\x03msg-1");
+        let receipt = b.seal_delivered("msg-2").unwrap();
+        assert_eq!(
+            a.open_payload(&receipt),
+            Some(PrivatePayload::Delivered("msg-2".into()))
+        );
+        assert!(a.open_payload(&receipt).is_none());
+        assert!(a.seal_delivered("").is_none());
+        assert!(a.seal_delivered(&"x".repeat(256)).is_none());
     }
 
     #[test]

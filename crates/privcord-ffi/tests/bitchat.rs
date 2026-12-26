@@ -209,8 +209,10 @@ fn private_sessions_exchange_messages_on_the_selected_ble_link() {
         receiver.poll_nearby_messages().unwrap()
     };
 
-    a.send_private_text(bob.clone(), "Hello Bob".into())
+    let sent_id = a
+        .send_private_text_tracked(bob.clone(), "Hello Bob".into())
         .unwrap();
+    assert!(a.drain_delivery_receipts().is_empty());
     assert!(pump(&a, &b, 101, 201).is_empty());
     assert!(pump(&b, &a, 201, 101).is_empty());
     let received = pump(&a, &b, 101, 201);
@@ -218,6 +220,12 @@ fn private_sessions_exchange_messages_on_the_selected_ble_link() {
     assert!(received[0].is_private);
     assert_eq!(received[0].sender, alice);
     assert_eq!(received[0].text, "Hello Bob");
+    // The encrypted receipt returns on the selected link without a chat entry.
+    assert!(pump(&b, &a, 201, 101).is_empty());
+    let receipt = a.drain_delivery_receipts().remove(0);
+    assert_eq!(receipt.peer, bob);
+    assert_eq!(receipt.message_id, sent_id);
+    assert!(a.drain_delivery_receipts().is_empty());
 
     b.send_private_text(alice, "Hello Alice".into()).unwrap();
     let received = pump(&b, &a, 201, 101);
@@ -225,6 +233,7 @@ fn private_sessions_exchange_messages_on_the_selected_ble_link() {
     assert!(received[0].is_private);
     assert_eq!(received[0].sender, bob);
     assert_eq!(received[0].text, "Hello Alice");
+    assert!(pump(&a, &b, 101, 201).is_empty());
 
     a.send_private_text(bob.clone(), "Dropped with the link".into())
         .unwrap();

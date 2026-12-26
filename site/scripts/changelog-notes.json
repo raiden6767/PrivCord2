@@ -1,4 +1,12 @@
 {
+  "bitchat-private-delivery": [
+    {
+      "title": "Delivery confirmation for private BitChat messages",
+      "areas": ["Android"],
+      "changed": "Private BitChat messages show Delivered after the selected peer returns an encrypted acknowledgment. PrivCord also sends acknowledgments for private messages it receives.",
+      "why": "The conversation shows when a message was accepted by the other device."
+    }
+  ],
   "bitchat-native-chat-ui": [
     {
       "title": "Nearby BitChat matches the Android chat experience",

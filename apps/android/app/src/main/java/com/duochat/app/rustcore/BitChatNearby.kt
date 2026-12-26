@@ -4,6 +4,7 @@ import android.content.Context
 import com.duochat.app.ble.AndroidMeshRadio
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import uniffi.privcord_ffi.BitChatDeliveryReceipt
 import uniffi.privcord_ffi.BitChatNearbyMessage
 import uniffi.privcord_ffi.BitChatNearbyPeer
 import uniffi.privcord_ffi.BitChatSession
@@ -52,6 +53,7 @@ internal class BitChatNearby(context: Context, private val session: BitChatSessi
     data class Update(
         val messages: List<BitChatNearbyMessage> = emptyList(),
         val peers: List<BitChatNearbyPeer> = emptyList(),
+        val receipts: List<BitChatDeliveryReceipt> = emptyList(),
         val privateWriteFailed: Boolean = false,
     )
 
@@ -60,7 +62,7 @@ internal class BitChatNearby(context: Context, private val session: BitChatSessi
         check(radio.bitChatRunning())
         val update = withContext(Dispatchers.Default) {
             val messages = session.pollNearbyMessages()
-            Update(messages, session.listPeerDetails())
+            Update(messages, session.listPeerDetails(), session.drainDeliveryReceipts())
         }
         if (!active()) return Update()
         broadcast()
@@ -73,10 +75,10 @@ internal class BitChatNearby(context: Context, private val session: BitChatSessi
         return broadcast()
     }
 
-    fun sendPrivate(peer: String, text: String): Boolean {
-        if (!active() || links.isEmpty()) return false
-        session.sendPrivateText(peer, text)
-        return sendDirected()
+    fun sendPrivate(peer: String, text: String): String? {
+        if (!active() || links.isEmpty()) return null
+        val messageId = session.sendPrivateTextTracked(peer, text)
+        return messageId.takeIf { sendDirected() }
     }
 
     private fun sendDirected(): Boolean {

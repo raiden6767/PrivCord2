@@ -3,7 +3,7 @@ use privcord_crypto::{
     bitchat::{
         private::{
             decode_packet, encode_packet, private_peer_id, PrivateHandshake, PrivatePacketKind,
-            PrivateText, PrivateTransport,
+            PrivatePayload, PrivateText, PrivateTransport,
         },
         PublicReceiver,
     },
@@ -18,10 +18,11 @@ use privcord_domain::{
     signaling::SeenSet,
     ConversationId, MessageId, UserId,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use zeroize::Zeroizing;
 
 const MAX_PEERS: usize = 8;
+const MAX_AWAITING_ACK: usize = 100;
 
 type Peer = [u8; 8];
 
@@ -31,6 +32,7 @@ struct Session {
     pending: Option<PrivateHandshake>,
     ready: Option<PrivateTransport>,
     queued: Option<PrivateText>,
+    awaiting_ack: VecDeque<String>,
 }
 
 pub(super) struct DirectSessions {
@@ -86,7 +88,7 @@ impl DirectSessions {
         peer: Peer,
         text: &str,
         now: u64,
-    ) -> Result<(), AdapterError> {
+    ) -> Result<String, AdapterError> {
         if text.is_empty() || text.len() > 255 || peer == self.local {
             return Err(AdapterError::Unsupported);
         }
@@ -121,16 +123,19 @@ impl DirectSessions {
             message_id,
             text: text.into(),
         };
+        let message_id = message.message_id.clone();
         if let Some(ready) = &mut session.ready {
             let cipher = ready.seal_text(&message).ok_or(AdapterError::Unavailable)?;
-            return send_packet(
+            send_packet(
                 radio,
                 PrivatePacketKind::Transport,
                 self.local,
                 peer,
                 now,
                 &cipher,
-            );
+            )?;
+            track_ack(&mut session.awaiting_ack, message.message_id);
+            return Ok(message_id);
         }
         if session.pending.is_none() {
             let (pending, first) =
@@ -146,7 +151,7 @@ impl DirectSessions {
             session.pending = Some(pending);
         }
         session.queued = Some(message);
-        Ok(())
+        Ok(message_id)
     }
 
     pub(super) fn receive(
@@ -192,6 +197,7 @@ impl DirectSessions {
                 send_packet(radio, kind, self.local, peer, now, &reply).ok()?;
             }
             let ready = session.ready.insert(ready);
+            session.awaiting_ack.clear();
             if let Some(text) = queued {
                 let cipher = ready.seal_text(&text)?;
                 send_packet(
@@ -203,11 +209,26 @@ impl DirectSessions {
                     &cipher,
                 )
                 .ok()?;
+                track_ack(&mut session.awaiting_ack, text.message_id);
             }
             return None;
         }
 
-        let text = session.ready.as_mut()?.open_text(&payload)?;
+        let ready = session.ready.as_mut()?;
+        let text = match ready.open_payload(&payload)? {
+            PrivatePayload::Text(text) => text,
+            PrivatePayload::Delivered(id) => {
+                if let Some(index) = session
+                    .awaiting_ack
+                    .iter()
+                    .position(|pending| *pending == id)
+                {
+                    session.awaiting_ack.remove(index);
+                    radio.delivery_confirmed(peer, id);
+                }
+                return None;
+            }
+        };
         let mut scoped = Vec::from(peer);
         scoped.extend_from_slice(text.message_id.as_bytes());
         let unique = sha256_hex(&scoped);
@@ -216,8 +237,19 @@ impl DirectSessions {
         }
         let sender = peer_identity(peer);
         let conversation = ConversationId::Direct(UserId::new(sender.address.clone()).ok()?);
+        let id = MessageId::new(unique).ok()?;
+        if let Some(receipt) = ready.seal_delivered(&text.message_id) {
+            let _ = send_packet(
+                radio,
+                PrivatePacketKind::Transport,
+                self.local,
+                peer,
+                now,
+                &receipt,
+            );
+        }
         Some(InteroperableMessage {
-            id: MessageId::new(unique).ok()?,
+            id,
             external_id: Some(text.message_id),
             sender,
             destination: Destination::Peer(peer_identity(self.local)),
@@ -236,6 +268,13 @@ impl DirectSessions {
             metadata: None,
         })
     }
+}
+
+fn track_ack(queue: &mut VecDeque<String>, id: String) {
+    if queue.len() == MAX_AWAITING_ACK {
+        queue.pop_front();
+    }
+    queue.push_back(id);
 }
 
 fn send_packet(

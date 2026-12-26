@@ -58,6 +58,12 @@ pub struct BitChatNearbyPeer {
     pub nickname: String,
 }
 
+#[derive(Debug, uniffi::Record)]
+pub struct BitChatDeliveryReceipt {
+    pub peer: String,
+    pub message_id: String,
+}
+
 struct PeerRoute {
     link_id: u64,
     nickname: String,
@@ -74,6 +80,7 @@ struct Packets {
     inbound: VecDeque<InboundPacket>,
     outbound: Vec<Vec<u8>>,
     directed: Vec<BitChatDirectedPacket>,
+    receipts: Vec<BitChatDeliveryReceipt>,
     ble_links: BTreeMap<u64, BlePublicStream>,
     peer_routes: BTreeMap<[u8; 8], PeerRoute>,
 }
@@ -133,6 +140,17 @@ impl PublicTransport for PacketTransport {
             bytes: wire.to_vec(),
         });
         Ok(())
+    }
+
+    fn delivery_confirmed(&mut self, peer: [u8; 8], message_id: String) {
+        if let Ok(mut packets) = self.0.lock() {
+            if packets.receipts.len() < MAX_PACKETS {
+                packets.receipts.push(BitChatDeliveryReceipt {
+                    peer: peer_identity(peer).address,
+                    message_id,
+                });
+            }
+        }
     }
 
     fn try_receive(&mut self) -> Result<Option<Vec<u8>>, AdapterError> {
@@ -392,6 +410,15 @@ impl BitChatSession {
 
     /// Queues a private send. The handshake and Bluetooth delivery are asynchronous.
     pub fn send_private_text(&self, peer: String, text: String) -> Result<(), FfiError> {
+        self.send_private_text_tracked(peer, text).map(|_| ())
+    }
+
+    /// Returns the message ID used by authenticated delivery receipts.
+    pub fn send_private_text_tracked(
+        &self,
+        peer: String,
+        text: String,
+    ) -> Result<String, FfiError> {
         let destination = Destination::Peer(ProtocolIdentity {
             protocol: Protocol::BitChatMesh,
             address: peer,
@@ -399,8 +426,16 @@ impl BitChatSession {
         self.manager
             .lock()
             .map_err(|_| FfiError::Busy)?
-            .send_text(&destination, &text, Encryption::EndToEnd)
-            .map_err(ffi_error)
+            .send_text_tracked(&destination, &text, Encryption::EndToEnd)
+            .map_err(ffi_error)?
+            .ok_or(FfiError::InvalidArgument)
+    }
+
+    pub fn drain_delivery_receipts(&self) -> Vec<BitChatDeliveryReceipt> {
+        self.packets
+            .lock()
+            .map(|mut packets| std::mem::take(&mut packets.receipts))
+            .unwrap_or_default()
     }
 
     /// Each encrypted packet belongs to exactly one current BLE link.

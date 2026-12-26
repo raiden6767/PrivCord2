@@ -37,6 +37,8 @@ pub trait PublicTransport: Send {
     fn unicast(&mut self, _peer: [u8; 8], _wire: &[u8]) -> Result<(), AdapterError> {
         Err(AdapterError::Unavailable)
     }
+    /// Reports an encrypted acknowledgment for an accepted send to this peer.
+    fn delivery_confirmed(&mut self, _peer: [u8; 8], _message_id: String) {}
     fn try_receive(&mut self) -> Result<Option<Vec<u8>>, AdapterError>;
 }
 
@@ -198,7 +200,11 @@ impl Adapter for BitChatAdapter {
                     .peers()
                     .any(|known| known.id() != self.sender.id() && hex(&known.id()) == peer.address)
             {
-                return HashSet::from([Capability::PrivateText, Capability::Offline]);
+                return HashSet::from([
+                    Capability::PrivateText,
+                    Capability::Offline,
+                    Capability::DeliveryReceipts,
+                ]);
             }
         }
         HashSet::new()
@@ -210,6 +216,16 @@ impl Adapter for BitChatAdapter {
         text: &str,
         encryption: Encryption,
     ) -> Result<(), AdapterError> {
+        self.send_text_tracked(destination, text, encryption)
+            .map(|_| ())
+    }
+
+    fn send_text_tracked(
+        &mut self,
+        destination: &Destination,
+        text: &str,
+        encryption: Encryption,
+    ) -> Result<Option<String>, AdapterError> {
         self.ready()?;
         if let (Destination::Peer(peer), Encryption::EndToEnd) = (destination, encryption) {
             if peer.protocol != Protocol::BitChatMesh {
@@ -221,7 +237,9 @@ impl Adapter for BitChatAdapter {
                 .direct
                 .as_mut()
                 .ok_or(AdapterError::ProtectionUnavailable)?;
-            return direct.send(self.transport.as_mut(), &self.receiver, address, text, now);
+            return direct
+                .send(self.transport.as_mut(), &self.receiver, address, text, now)
+                .map(Some);
         }
         if !is_public_room(destination) || encryption != Encryption::Public {
             return Err(AdapterError::ProtectionUnavailable);
@@ -238,7 +256,7 @@ impl Adapter for BitChatAdapter {
         self.announce_if_due(now)?;
         self.transport.broadcast(&wire)?;
         self.last_text_at = Some(timestamp);
-        Ok(())
+        Ok(None)
     }
 
     fn receive(&mut self) -> Result<Vec<InteroperableMessage>, AdapterError> {

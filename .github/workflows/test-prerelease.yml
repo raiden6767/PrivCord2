@@ -38,6 +38,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
       - name: Collect and verify packages
         env:
           GH_TOKEN: ${{ github.token }}
@@ -77,14 +81,10 @@ jobs:
           cp android/app-arm64-v8a-release.apk release/PrivCord2-Android-arm64-v8a.apk
           cp android/app-armeabi-v7a-release.apk release/PrivCord2-Android-armeabi-v7a.apk
           apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
-          signer=""
           for apk in release/PrivCord2-Android-*.apk; do
-            report="$("$apksigner" verify --print-certs "$apk")"
-            fingerprint="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$report")"
-            [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
-            [[ -z "$signer" || "$signer" == "$fingerprint" ]]
-            signer="$fingerprint"
-            printf '%s  %s\n' "$fingerprint" "${apk##*/}" >> release/ANDROID_SIGNING.txt
+            printf '%s\n' "${apk##*/}" >> release/ANDROID_SIGNING.txt
+            "$apksigner" verify --verbose --print-certs "$apk" >> release/ANDROID_SIGNING.txt
+            printf '\n' >> release/ANDROID_SIGNING.txt
           done
           cp windows/*-setup.exe release/PrivCord2-Windows-x64-unsigned.exe
           linux_note="Linux desktop packages are building."

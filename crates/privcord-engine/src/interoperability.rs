@@ -55,6 +55,16 @@ pub trait Adapter: Send {
         text: &str,
         encryption: Encryption,
     ) -> Result<(), AdapterError>;
+    /// Returns an adapter message ID when the selected protocol tracks delivery.
+    fn send_text_tracked(
+        &mut self,
+        destination: &Destination,
+        text: &str,
+        encryption: Encryption,
+    ) -> Result<Option<String>, AdapterError> {
+        self.send_text(destination, text, encryption)?;
+        Ok(None)
+    }
     /// Each poll must return a bounded batch of verified and normalized messages.
     fn receive(&mut self) -> Result<Vec<InteroperableMessage>, AdapterError>;
 }
@@ -164,6 +174,16 @@ impl ProtocolManager {
         text: &str,
         encryption: Encryption,
     ) -> Result<(), AdapterError> {
+        self.send_text_tracked(destination, text, encryption)
+            .map(|_| ())
+    }
+
+    pub fn send_text_tracked(
+        &mut self,
+        destination: &Destination,
+        text: &str,
+        encryption: Encryption,
+    ) -> Result<Option<String>, AdapterError> {
         let capability = match (destination, encryption) {
             (Destination::PublicRoom { .. }, Encryption::Public) => Capability::PublicText,
             (Destination::Peer(_), Encryption::EndToEnd) => Capability::PrivateText,
@@ -173,7 +193,7 @@ impl ProtocolManager {
         if !adapter.capabilities(destination).contains(&capability) {
             return Err(AdapterError::Unsupported);
         }
-        adapter.send_text(destination, text, encryption)
+        adapter.send_text_tracked(destination, text, encryption)
     }
 
     pub fn receive(
