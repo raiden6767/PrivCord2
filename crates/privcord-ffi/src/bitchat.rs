@@ -1,19 +1,22 @@
 //! Packet interface for an explicitly enabled BitChat public session.
 
 use super::{FfiError, SystemClock};
-use privcord_crypto::bitchat::{PublicSender, MAX_PUBLIC_PACKET_BYTES};
+use privcord_crypto::bitchat::{
+    BlePublicStream, PublicSender, MAX_BLE_CHUNK_BYTES, MAX_PUBLIC_PACKET_BYTES,
+};
 use privcord_domain::interoperability::{Content, Destination, Encryption, Protocol};
 use privcord_engine::interoperability::{
     bitchat::{BitChatAdapter, PublicTransport, PUBLIC_ROOM},
     AdapterError, ProtocolManager,
 };
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
 use zeroize::Zeroizing;
 
 const MAX_PACKETS: usize = 64;
+const MAX_BLE_LINKS: usize = 8;
 /// Supplies an identity from the host's separate BitChat key store.
 #[uniffi::export(with_foreign)]
 pub trait BitChatKeyCallbacks: Send + Sync {
@@ -34,6 +37,7 @@ struct Packets {
     enabled: bool,
     inbound: VecDeque<Vec<u8>>,
     outbound: Vec<Vec<u8>>,
+    ble_links: BTreeMap<u64, BlePublicStream>,
 }
 
 struct PacketTransport(Arc<Mutex<Packets>>);
@@ -153,6 +157,38 @@ impl BitChatSession {
         }
         packets.inbound.push_back(packet);
         true
+    }
+
+    /// Supplies one ordered characteristic value from a BLE link. Link IDs
+    /// must be unique per connection and retired on disconnect.
+    pub fn push_ble_chunk(&self, link_id: u64, chunk: Vec<u8>) -> bool {
+        let Ok(mut packets) = self.packets.lock() else {
+            return false;
+        };
+        if !packets.enabled || chunk.is_empty() || chunk.len() > MAX_BLE_CHUNK_BYTES {
+            return false;
+        }
+        let Packets {
+            ble_links, inbound, ..
+        } = &mut *packets;
+        if ble_links.len() >= MAX_BLE_LINKS && !ble_links.contains_key(&link_id) {
+            return false;
+        }
+        ble_links.entry(link_id).or_default().push(&chunk, |frame| {
+            if inbound.len() >= MAX_PACKETS {
+                return false;
+            }
+            inbound.push_back(frame);
+            true
+        })
+    }
+
+    /// Discards an unfinished frame. Late callbacks for a closed link must be
+    /// ignored by the host, before it supplies the next connection.
+    pub fn close_ble_link(&self, link_id: u64) {
+        if let Ok(mut packets) = self.packets.lock() {
+            packets.ble_links.remove(&link_id);
+        }
     }
 
     /// Polls verified public messages and schedules an announcement when due.

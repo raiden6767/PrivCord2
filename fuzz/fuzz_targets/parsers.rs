@@ -7,7 +7,18 @@ use privcord_crypto::{
 use privcord_domain::{blob, files, mesh, message, pairing, peer, social};
 
 fuzz_target!(|data: &[u8]| {
-    let _ = bitchat::PublicReceiver::default().receive(data, 1_700_000_000_000);
+    let mut receiver = bitchat::PublicReceiver::default();
+    let now = 1_700_000_000_000;
+    let _ = receiver.receive(data, now);
+    let mut stream = bitchat::BlePublicStream::default();
+    for chunk in data.chunks(31) {
+        if !stream.push(chunk, |frame| {
+            let _ = receiver.receive(&frame, now);
+            true
+        }) {
+            break;
+        }
+    }
     let Ok(v) = serde_json::from_slice::<serde_json::Value>(data) else {
         return;
     };

@@ -93,3 +93,72 @@ fn a_full_outbound_queue_keeps_pending_packets_until_the_host_drains_them() {
     session.send_public_text("after drain".into()).unwrap();
     assert_eq!(session.drain_packets().len(), 1);
 }
+
+#[test]
+fn ble_stream_preserves_signed_frames_across_split_and_coalesced_values() {
+    let a = BitChatSession::open("Alice".into(), Arc::new(Keys(1))).unwrap();
+    let b = BitChatSession::open("Bob".into(), Arc::new(Keys(2))).unwrap();
+    assert!(!b.push_ble_chunk(1, vec![1]));
+    a.set_enabled(true).unwrap();
+    b.set_enabled(true).unwrap();
+    a.send_public_text("hello over Bluetooth".into()).unwrap();
+    let wire = a.drain_packets().concat();
+    assert!(b.push_ble_chunk(1, wire.get(..17).unwrap().to_vec()));
+    // Incomplete data on a second link must not be combined with the first.
+    assert!(b.push_ble_chunk(2, wire.get(..4).unwrap().to_vec()));
+    assert!(b.poll_public_messages().unwrap().is_empty());
+    for value in wire.get(17..).unwrap().chunks(53) {
+        assert!(b.push_ble_chunk(1, value.to_vec()));
+    }
+    let received = b.poll_public_messages().unwrap();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received.first().unwrap().text, "hello over Bluetooth");
+
+    b.close_ble_link(2);
+    assert!(b.push_ble_chunk(3, wire));
+    assert!(b.poll_public_messages().unwrap().is_empty());
+}
+
+#[test]
+fn ble_stream_bounds_link_count_and_fails_closed_on_invalid_lengths() {
+    let s = BitChatSession::open("Alice".into(), Arc::new(Keys(1))).unwrap();
+    s.set_enabled(true).unwrap();
+    assert!(!s.push_ble_chunk(0, vec![0; 513]));
+    for link in 0..8 {
+        assert!(s.push_ble_chunk(link, vec![1]));
+    }
+    assert!(!s.push_ble_chunk(8, vec![1]));
+    s.close_ble_link(0);
+
+    let mut too_large = vec![2, 2, 0];
+    too_large.extend([0; 8]);
+    too_large.push(2);
+    too_large.extend(u32::MAX.to_be_bytes());
+    assert!(!s.push_ble_chunk(8, too_large));
+    assert!(!s.push_ble_chunk(8, vec![1]));
+    s.close_ble_link(8);
+    assert!(s.push_ble_chunk(9, vec![1]));
+    s.set_enabled(false).unwrap();
+    s.set_enabled(true).unwrap();
+    for link in 10..18 {
+        assert!(s.push_ble_chunk(link, vec![2]));
+    }
+    assert!(s.poll_public_messages().unwrap().is_empty());
+}
+
+#[test]
+fn ble_stream_shares_inbound_capacity_with_complete_packets() {
+    let s = BitChatSession::open("Alice".into(), Arc::new(Keys(1))).unwrap();
+    s.set_enabled(true).unwrap();
+    s.poll_public_messages().unwrap();
+    let mut packets = s.drain_packets();
+    let announcement = packets.pop().unwrap();
+    for _ in 0..64 {
+        assert!(s.push_packet(vec![0]));
+    }
+    assert!(!s.push_ble_chunk(1, announcement.clone()));
+    s.poll_public_messages().unwrap();
+    assert!(!s.push_ble_chunk(1, announcement.clone()));
+    s.close_ble_link(1);
+    assert!(s.push_ble_chunk(2, announcement));
+}

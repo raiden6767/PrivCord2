@@ -14,6 +14,9 @@ const TEXT: u8 = 2;
 const HAS_RECIPIENT: u8 = 1;
 const HAS_SIGNATURE: u8 = 2;
 const IS_COMPRESSED: u8 = 4;
+const HAS_ROUTE: u8 = 8;
+/// Maximum value of a GATT characteristic.
+pub const MAX_BLE_CHUNK_BYTES: usize = 512;
 const BROADCAST: [u8; 8] = [0xff; 8];
 const MAX_PAYLOAD: usize = 4_096;
 // Older transceivers can re-compress packets when reconstructing the signature preimage.
@@ -63,6 +66,101 @@ fn read_size(version: u8, input: &mut &[u8]) -> Option<usize> {
         1 => Some(usize::from(u16::from_be_bytes(*take(input)?))),
         2 => usize::try_from(u32::from_be_bytes(*take(input)?)).ok(),
         _ => None,
+    }
+}
+
+/// Parses the length of a raw BitChat frame before its optional wire padding.
+fn frame_length(bytes: &[u8]) -> Option<usize> {
+    let version = *bytes.first()?;
+    let &flags = bytes.get(11)?;
+    let mut length_field = bytes.get(12..)?;
+    let payload = read_size(version, &mut length_field)?;
+    let header = bytes.len() - length_field.len();
+    let mut prefix = header + 8;
+    if flags & HAS_RECIPIENT != 0 {
+        prefix += 8;
+    }
+    if version == 2 && flags & HAS_ROUTE != 0 {
+        prefix += 1 + usize::from(*bytes.get(prefix)?) * 8;
+    }
+    let signature = if flags & HAS_SIGNATURE != 0 { 64 } else { 0 };
+    Some(prefix.saturating_add(payload).saturating_add(signature))
+}
+
+/// One BLE connection's ordered characteristic values. Complete frames still go
+/// through the signed public codec, which owns packet and identity validation.
+#[derive(Default)]
+pub struct BlePublicStream {
+    pending: Vec<u8>,
+    after_frame: bool,
+    failed: bool,
+}
+
+impl std::fmt::Debug for BlePublicStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("BlePublicStream")
+            .field("pending_bytes", &self.pending.len())
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl BlePublicStream {
+    /// Returns false on malformed framing or backpressure. The caller should
+    /// close the link, since skipping bytes could mix two adjacent frames.
+    pub fn push(&mut self, chunk: &[u8], offer: impl FnMut(Vec<u8>) -> bool) -> bool {
+        if self.failed {
+            return false;
+        }
+        if chunk.is_empty() || chunk.len() > MAX_BLE_CHUNK_BYTES || !self.push_inner(chunk, offer) {
+            self.pending.clear();
+            self.failed = true;
+            return false;
+        }
+        true
+    }
+
+    fn push_inner(&mut self, chunk: &[u8], mut offer: impl FnMut(Vec<u8>) -> bool) -> bool {
+        self.pending.extend_from_slice(chunk);
+        let mut offset = 0;
+        while let Some(bytes) = self.pending.get(offset..).filter(|bytes| !bytes.is_empty()) {
+            let Some(&first) = bytes.first() else {
+                break;
+            };
+            if !matches!(first, 1 | 2) {
+                // The wire uses repeated length bytes, with at least 16 bytes
+                // of padding, immediately after a frame.
+                if !self.after_frame || first < 16 {
+                    return false;
+                }
+                let count = usize::from(first);
+                if !bytes.iter().take(count).all(|byte| *byte == first) {
+                    return false;
+                }
+                if bytes.len() < count {
+                    break;
+                }
+                offset += count;
+                self.after_frame = false;
+                continue;
+            }
+            let Some(length) = frame_length(bytes) else {
+                break;
+            };
+            if length > MAX_PUBLIC_PACKET_BYTES {
+                return false;
+            }
+            let Some(frame) = bytes.get(..length) else {
+                break;
+            };
+            if matches!(frame.get(1), Some(&ANNOUNCE | &TEXT)) && !offer(frame.to_vec()) {
+                return false;
+            }
+            offset += length;
+            self.after_frame = true;
+        }
+        self.pending.drain(..offset);
+        true
     }
 }
 

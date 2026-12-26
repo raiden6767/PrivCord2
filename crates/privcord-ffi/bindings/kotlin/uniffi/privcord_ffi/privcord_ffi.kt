@@ -1265,9 +1265,13 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatkeycallbacks_load_bitchat_identity(
     ): Int
+    external fun uniffi_privcord_ffi_checksum_method_bitchatsession_close_ble_link(
+    ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatsession_drain_packets(
     ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatsession_poll_public_messages(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_bitchatsession_push_ble_chunk(
     ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatsession_push_packet(
     ): Int
@@ -1669,10 +1673,14 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_privcord_ffi_fn_constructor_bitchatsession_open(`nickname`: RustBuffer.ByValue,`keys`: Long,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_privcord_ffi_fn_method_bitchatsession_close_ble_link(`ptr`: Long,`linkId`: Long,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_drain_packets(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_poll_public_messages(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_bitchatsession_push_ble_chunk(`ptr`: Long,`linkId`: Long,`chunk`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Byte
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_push_packet(`ptr`: Long,`packet`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_send_public_text(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
@@ -2293,10 +2301,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatkeycallbacks_load_bitchat_identity() and 0xFFFF) != 44135) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_close_ble_link() and 0xFFFF) != 45668) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_drain_packets() and 0xFFFF) != 54663) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_poll_public_messages() and 0xFFFF) != 20598) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_push_ble_chunk() and 0xFFFF) != 10380) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_push_packet() and 0xFFFF) != 3730) {
@@ -3178,12 +3192,24 @@ public object FfiConverterTypeBitChatKeyCallbacks: FfiConverter<BitChatKeyCallba
  */
 public interface BitChatSessionInterface {
     
+    /**
+     * Discards an unfinished frame. Late callbacks for a closed link must be
+     * ignored by the host, before it supplies the next connection.
+     */
+    fun `closeBleLink`(`linkId`: kotlin.ULong)
+    
     fun `drainPackets`(): List<kotlin.ByteArray>
     
     /**
      * Polls verified public messages and schedules an announcement when due.
      */
     fun `pollPublicMessages`(): List<BitChatPublicMessage>
+    
+    /**
+     * Supplies one ordered characteristic value from a BLE link. Link IDs
+     * must be unique per connection and retired on disconnect.
+     */
+    fun `pushBleChunk`(`linkId`: kotlin.ULong, `chunk`: kotlin.ByteArray): kotlin.Boolean
     
     fun `pushPacket`(`packet`: kotlin.ByteArray): kotlin.Boolean
     
@@ -3306,6 +3332,23 @@ open class BitChatSession: Disposable, AutoCloseable, BitChatSessionInterface
         }
     }
 
+    
+    /**
+     * Discards an unfinished frame. Late callbacks for a closed link must be
+     * ignored by the host, before it supplies the next connection.
+     */override fun `closeBleLink`(`linkId`: kotlin.ULong)
+        = 
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_privcord_ffi_fn_method_bitchatsession_close_ble_link(
+        it,
+        
+        FfiConverterULong.lower(`linkId`),_status)
+}
+    }
+    
+    
+
     override fun `drainPackets`(): List<kotlin.ByteArray> {
             return FfiConverterSequenceByteArray.lift(
     callWithHandle {
@@ -3330,6 +3373,25 @@ open class BitChatSession: Disposable, AutoCloseable, BitChatSessionInterface
     UniffiLib.uniffi_privcord_ffi_fn_method_bitchatsession_poll_public_messages(
         it,
         _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Supplies one ordered characteristic value from a BLE link. Link IDs
+     * must be unique per connection and retired on disconnect.
+     */override fun `pushBleChunk`(`linkId`: kotlin.ULong, `chunk`: kotlin.ByteArray): kotlin.Boolean {
+            return FfiConverterBoolean.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_privcord_ffi_fn_method_bitchatsession_push_ble_chunk(
+        it,
+        
+        FfiConverterULong.lower(`linkId`),
+        FfiConverterByteArray.lower(`chunk`),_status)
 }
     }
     )
