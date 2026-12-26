@@ -18,4 +18,4 @@ cargo test --workspace --locked --test engine --test lifecycle --test simulation
 
 For an outgoing file, **Stop sending file** removes pending deliveries and retires sender streams and retries. The attachment and existing receipts stay in the conversation. The app shows **Stopped**. An explicit retry starts a new delivery window. Receivers retain completed files, and their existing cleanup policy removes unfinished parts. Bytes already handed to a route can still arrive.
 
-Storage schema 8 saves both states. Older failed messages keep their existing status. Authenticated late receipts for direct sends can still update the status. Android and desktop show the states in message details, and desktop also shows them in its Transfers list.
+Storage schema 8 saves both states. Older failed messages keep their existing status. Authenticated late receipts for direct sends can still update the status. The states describe the local outbox. Linked devices continue sharing recipient receipts. Android and desktop show the states in message details, and desktop also shows them in its Transfers list.

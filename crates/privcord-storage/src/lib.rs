@@ -1496,7 +1496,7 @@ mod tests {
         let path = dir.path().join("v7.db");
         let id = MessageId::new("old-file").unwrap();
         {
-            let db = SqliteStorage::open_with(&path, &MIGRATIONS[..7]).unwrap();
+            let db = SqliteStorage::open_with(&path, MIGRATIONS.get(..7).unwrap()).unwrap();
             db.lock()
                 .execute_batch(
                     "INSERT INTO messages VALUES (
