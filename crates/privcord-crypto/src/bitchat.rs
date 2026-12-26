@@ -32,7 +32,7 @@ const MAX_CLOCK_SKEW_MS: u64 = 10 * 60 * 1_000;
 const MAX_PUBLIC_PEERS: usize = 256;
 const MAX_SEEN_TEXTS: usize = 4_096;
 const MAX_FRAGMENT_SETS: usize = 16;
-const MAX_PUBLIC_FRAGMENTS: usize = 32;
+const MAX_FRAGMENTS: usize = 32;
 const FRAGMENT_WINDOW_MS: u64 = 30_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,7 +234,9 @@ impl<'a> Packet<'a> {
         let sender = *take(&mut input)?;
         let recipient = if flags & HAS_RECIPIENT != 0 {
             let recipient = *take(&mut input)?;
-            if directed == (recipient == BROADCAST) {
+            if (directed && recipient == BROADCAST)
+                || (!directed && kind != FRAGMENT && recipient != BROADCAST)
+            {
                 return None;
             }
             Some(recipient)
@@ -403,86 +405,42 @@ struct FragmentSet {
     pieces: Vec<Option<Vec<u8>>>,
 }
 
-/// Bounded receive state for one BitChat session, separate from native contacts and queues.
+type FragmentKey = (u64, [u8; 8], [u8; 8]);
+
 #[derive(Default)]
-pub struct PublicReceiver {
-    peers: BTreeMap<[u8; 8], (PublicPeer, u64)>,
-    seen: BTreeSet<(u64, [u8; 64])>,
-    latest_clock: u64,
-    fragments: BTreeMap<([u8; 8], [u8; 8]), FragmentSet>,
+struct FragmentAssembler {
+    sets: BTreeMap<FragmentKey, FragmentSet>,
 }
 
-impl std::fmt::Debug for PublicReceiver {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PublicReceiver")
-            .field("peer_count", &self.peers.len())
-            .field("recent_text_count", &self.seen.len())
-            .field("fragment_sets", &self.fragments.len())
-            .finish()
-    }
-}
-
-impl PublicReceiver {
-    pub fn peers(&self) -> impl Iterator<Item = &PublicPeer> {
-        self.peers.values().map(|(peer, _)| peer)
-    }
-
-    pub fn receive<'a>(&mut self, bytes: &'a [u8], now_ms: u64) -> Option<PublicEvent<'a>> {
-        // A wall-clock rollback must not make previously expired packets eligible again.
-        self.latest_clock = self.latest_clock.max(now_ms);
-        let now = self.latest_clock;
-        if bytes.get(1) == Some(&FRAGMENT) {
-            let (fragment, _) = Packet::decode_wire(bytes, now)?;
-            let (wire, kind) = self.add_fragment(&fragment, now)?;
-            let (packet, signature) = Packet::decode(&wire, now)?;
-            if packet.sender != fragment.sender
-                || packet.timestamp != fragment.timestamp
-                || packet.kind != kind
-            {
-                return None;
-            }
-            return Some(match self.receive_signed(packet, signature, now)? {
-                PublicEvent::Announcement(peer) => PublicEvent::Announcement(peer),
-                PublicEvent::Text {
-                    sender,
-                    text,
-                    timestamp_ms,
-                    id,
-                } => PublicEvent::Text {
-                    sender,
-                    text: Cow::Owned(text.into_owned()),
-                    timestamp_ms,
-                    id,
-                },
-            });
-        }
-        let (packet, signature) = Packet::decode(bytes, now)?;
-        self.receive_signed(packet, signature, now)
-    }
-
-    fn add_fragment(&mut self, fragment: &Packet<'_>, now: u64) -> Option<(Vec<u8>, u8)> {
+impl FragmentAssembler {
+    fn add(&mut self, fragment: &Packet<'_>, now: u64, link: u64) -> Option<Vec<u8>> {
         let payload = fragment.payload()?;
         let mut data = payload.as_ref();
         let id = *take::<8>(&mut data)?;
         let index = usize::from(u16::from_be_bytes(*take(&mut data)?));
         let total = usize::from(u16::from_be_bytes(*take(&mut data)?));
         let &[kind] = take(&mut data)?;
-        if !matches!(kind, ANNOUNCE | TEXT)
-            || !(2..=MAX_PUBLIC_FRAGMENTS).contains(&total)
+        let directed = fragment.recipient.is_some_and(|id| id != BROADCAST);
+        let supported_type = if directed {
+            matches!(kind, NOISE_HANDSHAKE | NOISE_TRANSPORT)
+        } else {
+            matches!(kind, ANNOUNCE | TEXT)
+        };
+        if !supported_type
+            || !(2..=MAX_FRAGMENTS).contains(&total)
             || index >= total
             || data.is_empty()
         {
             return None;
         }
 
-        self.fragments
+        self.sets
             .retain(|_, set| now.saturating_sub(set.started) < FRAGMENT_WINDOW_MS);
-        let key = (fragment.sender, id);
-        if self.fragments.len() >= MAX_FRAGMENT_SETS && !self.fragments.contains_key(&key) {
+        let key = (link, fragment.sender, id);
+        if self.sets.len() >= MAX_FRAGMENT_SETS && !self.sets.contains_key(&key) {
             return None;
         }
-        let set = self.fragments.entry(key).or_insert_with(|| FragmentSet {
+        let set = self.sets.entry(key).or_insert_with(|| FragmentSet {
             kind,
             timestamp: fragment.timestamp,
             started: now,
@@ -502,12 +460,73 @@ impl PublicReceiver {
             return None;
         }
 
-        let set = self.fragments.remove(&key)?;
+        let set = self.sets.remove(&key)?;
         let mut wire = Vec::with_capacity(set.bytes);
         for piece in set.pieces.into_iter().flatten() {
             wire.extend(piece);
         }
-        Some((wire, set.kind))
+        let (inner, _) = Packet::decode_wire(&wire, now)?;
+        (inner.sender == fragment.sender
+            && inner.recipient == fragment.recipient
+            && inner.timestamp == fragment.timestamp
+            && inner.kind == set.kind)
+            .then_some(wire)
+    }
+}
+
+/// Bounded receive state for one BitChat session, separate from native contacts and queues.
+#[derive(Default)]
+pub struct PublicReceiver {
+    peers: BTreeMap<[u8; 8], (PublicPeer, u64)>,
+    seen: BTreeSet<(u64, [u8; 64])>,
+    latest_clock: u64,
+    fragments: FragmentAssembler,
+}
+
+impl std::fmt::Debug for PublicReceiver {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PublicReceiver")
+            .field("peer_count", &self.peers.len())
+            .field("recent_text_count", &self.seen.len())
+            .field("fragment_sets", &self.fragments.sets.len())
+            .finish()
+    }
+}
+
+impl PublicReceiver {
+    pub fn peers(&self) -> impl Iterator<Item = &PublicPeer> {
+        self.peers.values().map(|(peer, _)| peer)
+    }
+
+    pub fn receive<'a>(&mut self, bytes: &'a [u8], now_ms: u64) -> Option<PublicEvent<'a>> {
+        // A wall-clock rollback must not make previously expired packets eligible again.
+        self.latest_clock = self.latest_clock.max(now_ms);
+        let now = self.latest_clock;
+        if bytes.get(1) == Some(&FRAGMENT) {
+            let (fragment, _) = Packet::decode_wire(bytes, now)?;
+            if fragment.recipient.is_some_and(|peer| peer != BROADCAST) {
+                return None;
+            }
+            let wire = self.fragments.add(&fragment, now, 0)?;
+            let (packet, signature) = Packet::decode(&wire, now)?;
+            return Some(match self.receive_signed(packet, signature, now)? {
+                PublicEvent::Announcement(peer) => PublicEvent::Announcement(peer),
+                PublicEvent::Text {
+                    sender,
+                    text,
+                    timestamp_ms,
+                    id,
+                } => PublicEvent::Text {
+                    sender,
+                    text: Cow::Owned(text.into_owned()),
+                    timestamp_ms,
+                    id,
+                },
+            });
+        }
+        let (packet, signature) = Packet::decode(bytes, now)?;
+        self.receive_signed(packet, signature, now)
     }
 
     fn receive_signed<'a>(
@@ -744,7 +763,7 @@ mod tests {
         assert!(receiver
             .receive(&corrupted, NOW + FRAGMENT_WINDOW_MS)
             .is_none());
-        assert!(receiver.fragments.is_empty());
+        assert!(receiver.fragments.sets.is_empty());
     }
 
     #[test]

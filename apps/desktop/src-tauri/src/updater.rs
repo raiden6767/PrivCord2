@@ -1,5 +1,5 @@
-//! In-app updates (Windows). The check reads the small, signed `latest.json` on our `Windows` release; the download
-//! is verified against the public key in `tauri.conf.json` before the installer runs, so a swapped file is refused.
+//! In-app updates on Windows read `latest.json` from the PrivCord2 release and verify the installer
+//! against the public key in `tauri.conf.json` before installation.
 //! Both the shell and webview check the current network settings before contacting GitHub.
 
 use privcord_domain::network::NetworkConfig;

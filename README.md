@@ -17,7 +17,7 @@ The Android app uses Kotlin and Jetpack Compose. The Windows and Linux apps use 
 PrivCord connects devices directly over WebRTC when possible. Self-hosted relays can hold sealed messages for offline contacts, and TURN can assist connections on restrictive networks. Android also has an experimental Bluetooth mesh for nearby messaging without internet access.
 
 [Official website](https://raiden6767.github.io/PrivCord/)
- · [PrivCord2 test prerelease](https://github.com/raiden6767/PrivCord2/releases/tag/test-ac29157)
+ · [PrivCord2 test prerelease](https://github.com/raiden6767/PrivCord2/releases/tag/test-12a83dd)
  · [Download Android APK](https://github.com/raiden6767/PrivCord/releases/tag/Android)
  · [Download Windows installer](https://github.com/raiden6767/PrivCord/releases/tag/Windows)
  · [Download Linux packages](https://github.com/raiden6767/PrivCord/releases/tag/Linux)

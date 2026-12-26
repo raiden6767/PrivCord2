@@ -7,8 +7,8 @@ use std::{
 };
 
 use super::{
-    peer_id, take, Packet, PublicPeer, PublicReceiver, BROADCAST, MAX_PAYLOAD, NOISE_HANDSHAKE,
-    NOISE_TRANSPORT,
+    peer_id, take, FragmentAssembler, Packet, PublicPeer, PublicReceiver, BROADCAST, FRAGMENT,
+    HAS_RECIPIENT, MAX_PAYLOAD, NOISE_HANDSHAKE, NOISE_TRANSPORT,
 };
 use snow::{Builder, HandshakeState, StatelessTransportState};
 
@@ -36,9 +36,51 @@ pub fn private_peer_id(secret: &[u8; 32]) -> Option<[u8; 8]> {
     Some(peer_id(&x25519_dalek::PublicKey::from(&secret).to_bytes()))
 }
 
-/// Identifies directed Noise frames before codec validation.
+/// Identifies directed Noise frames and directed fragments before codec validation.
 pub fn is_private_packet(wire: &[u8]) -> bool {
-    matches!(wire.get(1), Some(&NOISE_HANDSHAKE | &NOISE_TRANSPORT))
+    match wire.get(1) {
+        Some(&NOISE_HANDSHAKE | &NOISE_TRANSPORT) => true,
+        Some(&FRAGMENT) if wire.get(11).is_some_and(|flags| flags & HAS_RECIPIENT != 0) => {
+            let offset = match wire.first() {
+                Some(1) => 22,
+                Some(2) => 24,
+                _ => return false,
+            };
+            wire.get(offset..offset + 8)
+                .is_some_and(|recipient| recipient != BROADCAST)
+        }
+        _ => false,
+    }
+}
+
+/// Bounded directed reassembly. Replacing the peer route starts a separate fragment set.
+#[derive(Default)]
+pub struct PrivateFragments(FragmentAssembler);
+
+impl std::fmt::Debug for PrivateFragments {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateFragments").finish_non_exhaustive()
+    }
+}
+
+impl PrivateFragments {
+    pub fn reassemble<'wire>(
+        &mut self,
+        wire: &'wire [u8],
+        local: [u8; 8],
+        now: u64,
+        link_for_peer: impl FnOnce([u8; 8]) -> Option<u64>,
+    ) -> Option<Cow<'wire, [u8]>> {
+        if wire.get(1) != Some(&FRAGMENT) {
+            return Some(Cow::Borrowed(wire));
+        }
+        let (fragment, _) = Packet::decode_wire(wire, now)?;
+        if fragment.recipient != Some(local) || fragment.sender == local {
+            return None;
+        }
+        let link = link_for_peer(fragment.sender)?;
+        self.0.add(&fragment, now, link).map(Cow::Owned)
+    }
 }
 
 /// Encodes the directed BitChat header. The payload is already a Noise value.
@@ -567,6 +609,76 @@ mod tests {
             let forged = packet.encode(7, Some(&[0; 64]));
             assert!(decode_packet(&forged, bob, NOW, &peers).is_none());
         }
+    }
+
+    #[test]
+    fn private_fragment_sets_are_scoped_to_the_recipient_and_connection() {
+        let peer = peer(&ALICE);
+        let sender = peer.id();
+        let recipient = private_peer_id(&BOB).unwrap();
+        let other = private_peer_id(&OTHER).unwrap();
+        let (mut a, mut b) = sessions();
+        let text = PrivateText {
+            message_id: "m1".into(),
+            text: "Only Bob".into(),
+        };
+        let encrypted = a.seal_text(&text).unwrap();
+        let mut wire = encode_packet(
+            PrivatePacketKind::Transport,
+            sender,
+            recipient,
+            NOW,
+            &encrypted,
+        )
+        .unwrap();
+        wire.truncate(super::super::frame_length(&wire).unwrap());
+
+        let fragment = |index: u16, piece: &[u8], destination| {
+            let mut bytes = b"fragment".to_vec();
+            bytes.extend(index.to_be_bytes());
+            bytes.extend(2u16.to_be_bytes());
+            bytes.push(NOISE_TRANSPORT);
+            bytes.extend(piece);
+            Packet {
+                version: 1,
+                kind: FRAGMENT,
+                timestamp: NOW,
+                sender,
+                recipient: Some(destination),
+                wire_payload: &bytes,
+                compressed: false,
+            }
+            .encode(7, None)
+        };
+        let head = fragment(0, &wire[..32], recipient);
+        let tail = fragment(1, &wire[32..], recipient);
+        assert!(is_private_packet(&head));
+        let mut sets = PrivateFragments::default();
+        assert!(sets
+            .reassemble(&head, recipient, NOW, |_| Some(1))
+            .is_none());
+        assert!(sets
+            .reassemble(&tail, recipient, NOW, |_| Some(2))
+            .is_none());
+        assert!(sets.reassemble(&head, other, NOW, |_| Some(2)).is_none());
+        assert!(sets.reassemble(&tail, recipient, NOW, |_| None).is_none());
+        let forged_head = fragment(0, &wire[..32], other);
+        let forged_tail = fragment(1, &wire[32..], other);
+        assert!(sets
+            .reassemble(&forged_head, other, NOW, |_| Some(3))
+            .is_none());
+        assert!(sets
+            .reassemble(&forged_tail, other, NOW, |_| Some(3))
+            .is_none());
+        let restored = sets.reassemble(&head, recipient, NOW, |_| Some(2)).unwrap();
+        assert_eq!(&*restored, &wire);
+        let mut peers = PublicReceiver::default();
+        let public = PublicSender::from_secrets("Alice".into(), &ALICE, &[11; 32]).unwrap();
+        peers.receive(&public.announce(NOW).unwrap(), NOW).unwrap();
+        assert!(peers.receive(&head, NOW).is_none());
+        assert!(peers.receive(&tail, NOW).is_none());
+        let (_, _, payload) = decode_packet(&restored, recipient, NOW, &peers).unwrap();
+        assert_eq!(b.open_text(&payload), Some(text));
     }
 
     #[test]

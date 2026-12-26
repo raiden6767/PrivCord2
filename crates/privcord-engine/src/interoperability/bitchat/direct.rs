@@ -2,8 +2,8 @@ use super::{hex, peer_identity, AdapterError, PublicTransport};
 use privcord_crypto::{
     bitchat::{
         private::{
-            decode_packet, encode_packet, private_peer_id, PrivateHandshake, PrivatePacketKind,
-            PrivatePayload, PrivatePeerState, PrivateText, PrivateTransport,
+            decode_packet, encode_packet, private_peer_id, PrivateFragments, PrivateHandshake,
+            PrivatePacketKind, PrivatePayload, PrivatePeerState, PrivateText, PrivateTransport,
         },
         PublicReceiver, PublicSender,
     },
@@ -42,6 +42,7 @@ pub(super) struct DirectSessions {
     local_state: PrivatePeerState,
     peers: BTreeMap<Peer, Session>,
     seen: SeenSet,
+    fragments: PrivateFragments,
 }
 
 impl DirectSessions {
@@ -58,12 +59,14 @@ impl DirectSessions {
             },
             peers: BTreeMap::new(),
             seen: SeenSet::new(4096),
+            fragments: PrivateFragments::default(),
         })
     }
 
     pub(super) fn clear(&mut self) {
         self.peers.clear();
         self.seen = SeenSet::new(4096);
+        self.fragments = PrivateFragments::default();
     }
 
     pub(super) fn reap(&mut self, radio: &dyn PublicTransport) {
@@ -171,7 +174,10 @@ impl DirectSessions {
         wire: &[u8],
         now: u64,
     ) -> Option<InteroperableMessage> {
-        let (kind, known, payload) = decode_packet(wire, self.local, now, public)?;
+        let wire = self
+            .fragments
+            .reassemble(wire, self.local, now, |peer| radio.peer_link(peer))?;
+        let (kind, known, payload) = decode_packet(&wire, self.local, now, public)?;
         let peer = known.id();
         self.reap(radio);
         let link_id = radio.peer_link(peer)?;
