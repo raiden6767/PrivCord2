@@ -1,4 +1,12 @@
 {
+  "bitchat-room-discovery": [
+    {
+      "title": "Find Nearby BitChat from the chat list",
+      "areas": ["android"],
+      "changed": "Nearby BitChat is a direct action in New chat and on the empty chat list.",
+      "why": "You can find the room even when connection settings prevent joining, and see which setting is in the way."
+    }
+  ],
   "bitchat-public-fragment-receive": [
     {
       "title": "Receive longer public BitChat messages",

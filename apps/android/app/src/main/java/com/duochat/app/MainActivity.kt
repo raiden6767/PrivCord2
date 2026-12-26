@@ -151,9 +151,14 @@ private fun RootScreen(viewModel: AppViewModel) {
     val canOpenBitChat = {
         !viewModel.locked.value && !nukeOpen && viewModel.settings.value.network.allowsPublicBitChat
     }
-    val bitChatAvailable = !locked && !nukeOpen && settings.network.allowsPublicBitChat
-    LaunchedEffect(bitChatAvailable) {
-        if (!bitChatAvailable) bitChatOpen = false
+    val bitChatRestriction = when {
+        !settings.network.bluetooth -> "Turn on Bluetooth in PrivCord’s connection settings."
+        settings.network.torMode -> "Nearby BitChat is unavailable while Tor mode is on."
+        !settings.network.transportMode.allowsPassiveBluetooth -> "This connection mode disables nearby public chat."
+        else -> null
+    }
+    LaunchedEffect(locked, nukeOpen) {
+        if (locked || nukeOpen) bitChatOpen = false
     }
     var friendDialog by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -386,6 +391,7 @@ private fun RootScreen(viewModel: AppViewModel) {
                 onAddFriend = { route = "add" },
                 onNewGroup = { route = "newgroup" },
                 onChannels = { channelsOpen = true },
+                onNearbyBitChat = { bitChatOpen = true },
                 onOpenSettings = { settingsOpen = true },
                 onClearNotice = viewModel::clearNotice,
                 onSearch = viewModel::search,
@@ -563,15 +569,23 @@ private fun RootScreen(viewModel: AppViewModel) {
                     onLeave = { id -> viewModel.leaveChannel(id); if (route == "chat:$id") route = HOME },
                     onOpen = { id -> route = "chat:$id" },
                     onDismiss = { channelsOpen = false },
-                    onOpenBitChat = if (bitChatAvailable) ({
+                    onOpenBitChat = {
                         channelsOpen = false
                         bitChatOpen = true
-                    }) else null,
+                    },
                 )
             }
 
-            if (bitChatOpen && bitChatAvailable) {
-                com.duochat.app.ui.BitChatDialog(allowed = canOpenBitChat, onDismiss = { bitChatOpen = false })
+            if (bitChatOpen && !locked && !nukeOpen) {
+                com.duochat.app.ui.BitChatDialog(
+                    allowed = canOpenBitChat,
+                    restriction = bitChatRestriction,
+                    onOpenSettings = {
+                        bitChatOpen = false
+                        settingsOpen = true
+                    },
+                    onDismiss = { bitChatOpen = false },
+                )
             }
 
             friendDialog?.let { uid ->

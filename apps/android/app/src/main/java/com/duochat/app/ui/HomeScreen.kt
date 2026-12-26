@@ -36,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Groups
@@ -122,6 +123,7 @@ fun HomeScreen(
     onClearChat: (String) -> Unit = {},
     draftTool: (suspend (String, String, String) -> Result<String>)? = null,
     selectedId: String? = null,
+    onNearbyBitChat: (() -> Unit)? = null,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
@@ -175,7 +177,7 @@ fun HomeScreen(
             whatsNew?.let { n -> Notice("What's new: " + n.lines.joinToString(" \u00B7 "), onDismissWhatsNew) }
             state.legacyGroups.forEach { g -> OldGroup(g, onRecreate = { onRecreateGroup(g.oldId) }, onDismiss = { onDismissOldGroup(g.oldId) }) }
             if (state.chats.isEmpty()) {
-                EmptyHome(onAddFriend, onChannels)
+                EmptyHome(onAddFriend, onChannels, onNearbyBitChat)
                 return@Column
             }
             SearchField(query, onChange = { query = it })
@@ -341,6 +343,12 @@ fun HomeScreen(
                     enabled = state.contacts.isNotEmpty(),
                 ) { sheetOpen = false; onNewGroup() }
                 SheetAction(Icons.Filled.Podcasts, "Public channels", "Open rooms anyone with the name can read") { sheetOpen = false; onChannels() }
+                onNearbyBitChat?.let { open ->
+                    SheetAction(Icons.Filled.Bluetooth, "Nearby BitChat", "Public chat over Bluetooth") {
+                        sheetOpen = false
+                        open()
+                    }
+                }
             }
         }
     }
@@ -496,7 +504,7 @@ private fun DuoLink() {
 }
 
 @Composable
-private fun EmptyHome(onAddFriend: () -> Unit, onChannels: () -> Unit) {
+private fun EmptyHome(onAddFriend: () -> Unit, onChannels: () -> Unit, onNearbyBitChat: (() -> Unit)?) {
     Column(
         Modifier.fillMaxSize().padding(horizontal = 32.dp).navigationBarsPadding(),
         verticalArrangement = Arrangement.Center,
@@ -524,6 +532,9 @@ private fun EmptyHome(onAddFriend: () -> Unit, onChannels: () -> Unit) {
         }
         Spacer(Modifier.height(4.dp))
         TextButton(onClick = onChannels, modifier = Modifier.heightIn(min = 48.dp)) { Text("Browse public channels") }
+        onNearbyBitChat?.let { open ->
+            TextButton(onClick = open, modifier = Modifier.heightIn(min = 48.dp)) { Text("Nearby BitChat") }
+        }
     }
 }
 

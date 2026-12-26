@@ -252,6 +252,30 @@ open class ScreensRenderTest {
     }
 
     @Test
+    fun nearbyBitChatIsReachableFromTheEmptyAndPopulatedChatList() {
+        val chats = mutableStateOf(state.chats)
+        var opens = 0
+        snapshot {
+            DuoChatTheme(AppSettings(theme = "light")) {
+                HomeScreen(
+                    state = state.copy(chats = chats.value),
+                    onOpenChat = {}, onAddFriend = {}, onNewGroup = {}, onChannels = {},
+                    onOpenSettings = {}, onClearNotice = {}, onNearbyBitChat = { opens++ },
+                )
+            }
+        }
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("New chat").performClick()
+        compose.onNodeWithText("Nearby BitChat").performClick()
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals(1, opens)
+            chats.value = emptyList()
+        }
+        compose.onNodeWithText("Nearby BitChat").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals(2, opens) }
+    }
+
+    @Test
     fun onboarding() = snapshot {
         DuoChatTheme(AppSettings(theme = "light")) { OnboardingScreen(onCreate = { _, _, _ -> }) }
     }

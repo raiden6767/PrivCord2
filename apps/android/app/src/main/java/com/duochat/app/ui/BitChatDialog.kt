@@ -39,7 +39,12 @@ import uniffi.privcord_ffi.BitChatPublicMessage
 
 /** Requires a fresh opt-in every time the foreground room opens. */
 @Composable
-internal fun BitChatDialog(allowed: () -> Boolean, onDismiss: () -> Unit) {
+internal fun BitChatDialog(
+    allowed: () -> Boolean,
+    restriction: String?,
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val lifecycleState by lifecycle.currentStateAsState()
@@ -99,7 +104,8 @@ internal fun BitChatDialog(allowed: () -> Boolean, onDismiss: () -> Unit) {
         title = { Text("Nearby BitChat") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Nearby BitChat users can read these public messages. The room closes when you leave or put PrivCord in the background.")
+                Text("Nearby BitChat users can read these public messages. For a private one-to-one chat, use the BitChat app on both phones.")
+                restriction?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (join && room == null) Text("Starting Bluetooth…")
                 if (room != null) {
                     if (messages.isEmpty()) Text("Waiting for nearby public messages.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -131,7 +137,9 @@ internal fun BitChatDialog(allowed: () -> Boolean, onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
-            if (room == null) {
+            if (restriction != null) {
+                TextButton(onClick = onOpenSettings) { Text("Open settings") }
+            } else if (room == null) {
                 TextButton(enabled = !join && visible && currentAllowed(), onClick = {
                     status = null
                     error = null
