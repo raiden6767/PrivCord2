@@ -4,10 +4,10 @@ import android.content.Context
 import com.duochat.app.ble.AndroidMeshRadio
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import uniffi.privcord_ffi.BitChatPublicMessage
+import uniffi.privcord_ffi.BitChatNearbyMessage
 import uniffi.privcord_ffi.BitChatSession
 
-/** Foreground transport for BitChat public packets. All radio calls run on the main thread. */
+/** Foreground transport for public and directed BitChat packets. All radio calls run on the main thread. */
 internal class BitChatNearby(context: Context, private val session: BitChatSession, private val allowed: () -> Boolean) {
     private val links = LinkedHashMap<String, ULong>()
     private var nextLink = 0UL
@@ -48,19 +48,46 @@ internal class BitChatNearby(context: Context, private val session: BitChatSessi
         session.close()
     }
 
-    suspend fun poll(): List<BitChatPublicMessage> {
-        if (!active()) return emptyList()
+    data class Update(
+        val messages: List<BitChatNearbyMessage> = emptyList(),
+        val peers: List<String> = emptyList(),
+        val privateWriteFailed: Boolean = false,
+    )
+
+    suspend fun poll(): Update {
+        if (!active()) return Update()
         check(radio.bitChatRunning())
-        val messages = withContext(Dispatchers.Default) { session.pollPublicMessages() }
-        if (!active()) return emptyList()
+        val update = withContext(Dispatchers.Default) {
+            val messages = session.pollNearbyMessages()
+            Update(messages, session.listPeers())
+        }
+        if (!active()) return Update()
         broadcast()
-        return messages
+        return update.copy(privateWriteFailed = !sendDirected())
     }
 
-    fun send(text: String): Boolean {
+    fun sendPublic(text: String): Boolean {
         if (!active() || links.isEmpty()) return false
         session.sendPublicText(text)
         return broadcast()
+    }
+
+    fun sendPrivate(peer: String, text: String): Boolean {
+        if (!active() || links.isEmpty()) return false
+        session.sendPrivateText(peer, text)
+        return sendDirected()
+    }
+
+    private fun sendDirected(): Boolean {
+        var accepted = true
+        for (packet in session.drainDirectedPackets()) {
+            val link = links.entries.firstOrNull { it.value == packet.linkId }?.key
+            val bytes = packet.bytes
+            // Directed v1 frames carry a recipient and have no outer signature.
+            val length = (bytes[12].toUByte().toInt() shl 8) or bytes[13].toUByte().toInt()
+            if (link == null || !radio.sendBitChat(link, bytes.copyOf(30 + length))) accepted = false
+        }
+        return accepted
     }
 
     private fun broadcast(): Boolean {

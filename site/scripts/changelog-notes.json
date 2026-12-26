@@ -1,4 +1,12 @@
 {
+  "bitchat-private-inbox": [
+    {
+      "title": "Nearby BitChat private messages",
+      "areas": ["Android"],
+      "changed": "The experimental Nearby BitChat screen has a private inbox. Choose a nearby peer ID to queue an encrypted one-to-one message over Bluetooth.",
+      "why": "The private inbox keeps one-to-one conversations separate from the public room while interoperability is tested on physical devices."
+    }
+  ],
   "bitchat-room-discovery": [
     {
       "title": "Find Nearby BitChat from the chat list",

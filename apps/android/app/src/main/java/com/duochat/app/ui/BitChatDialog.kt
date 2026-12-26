@@ -35,9 +35,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import uniffi.privcord_ffi.BitChatPublicMessage
+import uniffi.privcord_ffi.BitChatNearbyMessage
 
-/** Requires a fresh opt-in every time the foreground room opens. */
+/** Requires a fresh opt-in every time the foreground BitChat session opens. */
 @Composable
 internal fun BitChatDialog(
     allowed: () -> Boolean,
@@ -51,10 +51,21 @@ internal fun BitChatDialog(
     val currentAllowed by rememberUpdatedState(allowed)
     var join by remember { mutableStateOf(false) }
     var room by remember { mutableStateOf<BitChatNearby?>(null) }
-    var messages by remember { mutableStateOf(emptyList<BitChatPublicMessage>()) }
+    var publicMessages by remember { mutableStateOf(emptyList<BitChatNearbyMessage>()) }
+    var privateMessages by remember { mutableStateOf(emptyList<BitChatNearbyMessage>()) }
+    var peers by remember { mutableStateOf(emptyList<String>()) }
+    var privateView by remember { mutableStateOf(false) }
+    var selectedPeer by remember { mutableStateOf<String?>(null) }
     var draft by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
+    fun showConversation(isPrivate: Boolean, peer: String? = null) {
+        privateView = isPrivate
+        selectedPeer = peer
+        draft = ""
+        status = null
+        error = null
+    }
     val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (!BlePermissions.granted(context)) error = "Allow nearby devices to use BitChat."
@@ -79,9 +90,18 @@ internal fun BitChatDialog(
             nearby.start()
             room = nearby
             while (true) {
-                val received = nearby.poll()
-                if (received.isNotEmpty()) {
-                    messages = (messages + received).distinctBy { it.id }.takeLast(100)
+                val update = nearby.poll()
+                peers = update.peers
+                val (direct, public) = update.messages.partition { it.isPrivate }
+                if (public.isNotEmpty()) {
+                    publicMessages = (publicMessages + public).distinctBy { it.id }.takeLast(100)
+                }
+                if (direct.isNotEmpty()) {
+                    privateMessages = (privateMessages + direct).distinctBy { it.id }.takeLast(100)
+                }
+                if (update.privateWriteFailed) {
+                    status = null
+                    error = "A private Bluetooth packet could not be sent. Check the connection and try again."
                 }
                 delay(200)
             }
@@ -93,7 +113,11 @@ internal fun BitChatDialog(
         } finally {
             room = null
             opened?.stop()
-            messages = emptyList()
+            publicMessages = emptyList()
+            privateMessages = emptyList()
+            peers = emptyList()
+            privateView = false
+            selectedPeer = null
             draft = ""
             status = null
         }
@@ -104,33 +128,65 @@ internal fun BitChatDialog(
         title = { Text("Nearby BitChat") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("Nearby BitChat users can read these public messages. For a private one-to-one chat, use the BitChat app on both phones.")
+                if (room == null) Text("Use Bluetooth to find nearby BitChat peers and chat privately or in a public room.")
                 restriction?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (join && room == null) Text("Starting Bluetooth…")
                 if (room != null) {
-                    if (messages.isEmpty()) Text("Waiting for nearby public messages.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    LazyColumn(Modifier.heightIn(max = 220.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(messages.asReversed(), key = { it.id }) { message ->
-                            Column {
-                                Text(message.sender, style = MaterialTheme.typography.labelSmall)
-                                Text(message.text)
+                    val peer = selectedPeer
+                    if (privateView) {
+                        TextButton(onClick = { showConversation(false) }) { Text("Public room") }
+                        if (peer == null) {
+                            Text("Private messages", style = MaterialTheme.typography.titleSmall)
+                            val conversations = (peers + privateMessages.map { it.sender }).distinct()
+                            if (conversations.isEmpty()) Text("Waiting for nearby BitChat peers.")
+                            LazyColumn(Modifier.heightIn(max = 220.dp)) {
+                                items(conversations, key = { it }) { address ->
+                                    TextButton(onClick = { showConversation(true, address) }) {
+                                        Text(if (address in peers) address else "$address (offline)")
+                                    }
+                                }
+                            }
+                        } else {
+                            TextButton(onClick = { showConversation(true) }) { Text("Nearby peers") }
+                            Text("Private chat with $peer", style = MaterialTheme.typography.titleSmall)
+                            if (peer !in peers) Text("This peer is offline.")
+                        }
+                    } else {
+                        TextButton(onClick = { showConversation(true) }) { Text("Private messages") }
+                        Text("Nearby BitChat users can read messages in this public room.")
+                    }
+                    if (!privateView || peer != null) {
+                        val messages = if (privateView) privateMessages.filter { it.sender == peer } else publicMessages
+                        val limit = if (privateView) 80 else 99
+                        if (messages.isEmpty()) {
+                            Text(
+                                if (privateView) "No private messages from this peer yet." else "Waiting for nearby public messages.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        LazyColumn(Modifier.heightIn(max = 160.dp), reverseLayout = true, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(messages.asReversed(), key = { it.id }) { message ->
+                                Column {
+                                    Text(message.sender, style = MaterialTheme.typography.labelSmall)
+                                    Text(message.text)
+                                }
                             }
                         }
+                        DuoTextField(
+                            value = draft,
+                            onValueChange = {
+                                if (it.encodeToByteArray().size <= limit) {
+                                    draft = it
+                                    error = null
+                                } else {
+                                    error = "This Bluetooth message is limited to $limit bytes."
+                                }
+                            },
+                            label = { Text(if (privateView) "Private message" else "Public message") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                        )
                     }
-                    DuoTextField(
-                        value = draft,
-                        onValueChange = {
-                            if (it.encodeToByteArray().size <= 99) {
-                                draft = it
-                                error = null
-                            } else {
-                                error = "Public messages are limited to 99 bytes."
-                            }
-                        },
-                        label = { Text("Public message") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                    )
                 }
                 status?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
@@ -150,12 +206,22 @@ internal fun BitChatDialog(
                         BleAvailability.READY -> join = true
                     }
                 }) { Text("Join nearby room") }
+            } else if (privateView) {
+                val peer = selectedPeer
+                if (peer != null) {
+                    TextButton(enabled = peer in peers && draft.isNotBlank(), onClick = {
+                        val accepted = runCatching { room?.sendPrivate(peer, draft) == true }.getOrDefault(false)
+                        status = if (accepted) "Queued for encrypted delivery." else null
+                        error = if (accepted) null else "The private message could not be queued. Check the peer connection."
+                        if (accepted) draft = ""
+                    }) { Text("Send privately") }
+                }
             } else {
                 TextButton(enabled = draft.isNotBlank(), onClick = {
-                    val result = runCatching { room?.send(draft) == true }.getOrDefault(false)
-                    status = if (result) "Queued for nearby devices." else null
-                    error = if (result) null else "No nearby device could accept this message."
-                    if (result) draft = ""
+                    val accepted = runCatching { room?.sendPublic(draft) == true }.getOrDefault(false)
+                    status = if (accepted) "Queued for nearby devices." else null
+                    error = if (accepted) null else "No nearby device could accept this message."
+                    if (accepted) draft = ""
                 }) { Text("Send publicly") }
             }
         },

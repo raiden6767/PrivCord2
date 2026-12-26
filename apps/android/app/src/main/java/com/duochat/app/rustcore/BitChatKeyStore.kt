@@ -33,7 +33,7 @@ internal class BitChatKeyStore(context: Context) : BitChatKeyCallbacks {
 
         /** Open a disabled session with the device's sealed BitChat identity. Call off the UI thread. */
         fun open(context: Context, nickname: String): BitChatSession =
-            BitChatSession.open(nickname, BitChatKeyStore(context))
+            BitChatSession.openWithPrivate(nickname, BitChatKeyStore(context))
 
         fun erase(context: Context): Boolean = synchronized(lock) {
             val store = KeystoreSecureStore(context, SLOT)
