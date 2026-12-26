@@ -3,6 +3,7 @@
 //! network change) is replaced; one that answers is kept.
 
 use privcord_desktop_host::native_signaling::{NativeSignaling, Timing};
+use std::io::{BufRead, BufReader, Read};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -113,6 +114,45 @@ fn private_network_closes_public_signaling_and_rejects_unscoped_relays() {
     assert_eq!(public_connections.load(Ordering::SeqCst), 1);
     assert_eq!(unscoped_connections.load(Ordering::SeqCst), 0);
     assert!(!s.online());
+}
+
+#[test]
+fn entering_private_network_interrupts_an_incomplete_public_upgrade() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (upgrading, request_seen) = std::sync::mpsc::channel();
+    let (closed, close_seen) = std::sync::mpsc::channel();
+    let server = std::thread::spawn(move || {
+        let (socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        let mut request = BufReader::new(socket);
+        loop {
+            let mut line = String::new();
+            assert_ne!(request.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        upgrading.send(()).unwrap();
+        let disconnected = match request.read(&mut [0; 1]) {
+            Ok(0) => true,
+            Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+            Ok(_) => false,
+        };
+        closed.send(disconnected).unwrap();
+    });
+
+    let signaling = start(port, Timing::new(200, 1_200, 60_000));
+    request_seen.recv_timeout(Duration::from_secs(5)).unwrap();
+    signaling.configure(
+        r#"{"transportPolicy":{"version":1,"mode":"PRIVATE_NETWORK"}}"#,
+        None,
+    );
+    assert!(close_seen.recv_timeout(Duration::from_secs(3)).unwrap());
+    assert!(!signaling.online());
+    server.join().unwrap();
 }
 
 #[test]

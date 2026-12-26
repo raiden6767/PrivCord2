@@ -109,6 +109,7 @@ pub fn encode_packet(
             timestamp,
             sender,
             recipient: Some(recipient),
+            route: None,
             wire_payload: payload,
             compressed: false,
         }
@@ -589,6 +590,7 @@ mod tests {
                 timestamp: NOW,
                 sender: alice.id(),
                 recipient: Some(bob),
+                route: None,
                 wire_payload: &[4; 32],
                 compressed: false,
             };
@@ -609,6 +611,45 @@ mod tests {
             let forged = packet.encode(7, Some(&[0; 64]));
             assert!(decode_packet(&forged, bob, NOW, &peers).is_none());
         }
+    }
+
+    #[test]
+    fn v2_directed_routes_are_bounded_and_part_of_the_signature() {
+        use ring::signature::Ed25519KeyPair;
+
+        let alice = PublicSender::from_secrets("Alice".into(), &ALICE, &[11; 32]).unwrap();
+        let bob = private_peer_id(&BOB).unwrap();
+        let mut peers = PublicReceiver::default();
+        peers.receive(&alice.announce(NOW).unwrap(), NOW).unwrap();
+        let hop = private_peer_id(&OTHER).unwrap();
+        let mut packet = Packet {
+            version: 2,
+            kind: NOISE_HANDSHAKE,
+            timestamp: NOW,
+            sender: alice.id(),
+            recipient: Some(bob),
+            route: Some(&hop),
+            wire_payload: &[4; 32],
+            compressed: false,
+        };
+        let signer = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).unwrap();
+        let signature = signer.sign(&packet.encode(0, None));
+        let mut wire = packet.encode(2, Some(signature.as_ref()));
+        assert_eq!(&wire[11..16], &[0x0b, 0, 0, 0, 32]);
+        assert_eq!(wire[32], 1);
+        assert_eq!(&wire[33..41], &hop);
+        assert!(decode_packet(&wire, bob, NOW, &peers).is_some());
+        wire[33] ^= 1;
+        assert!(decode_packet(&wire, bob, NOW, &peers).is_none());
+
+        let repeated = [hop; 2].concat();
+        packet.route = Some(&repeated);
+        assert!(decode_packet(&packet.encode(2, None), bob, NOW, &peers).is_none());
+        packet.route = Some(&bob);
+        assert!(decode_packet(&packet.encode(2, None), bob, NOW, &peers).is_none());
+        let oversized = [hop; 8].concat();
+        packet.route = Some(&oversized);
+        assert!(decode_packet(&packet.encode(2, None), bob, NOW, &peers).is_none());
     }
 
     #[test]
@@ -645,6 +686,7 @@ mod tests {
                 timestamp: NOW,
                 sender,
                 recipient: Some(destination),
+                route: None,
                 wire_payload: &bytes,
                 compressed: false,
             }

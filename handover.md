@@ -56,6 +56,12 @@
 
 5. After the Master PRD interoperability work, integrate Matrix with an established SDK and test message exchange with an official client and an authorized homeserver. Keep Matrix identities and connectivity separate from PrivCord private profiles. Scope further app integrations with the user.
 
+## Current checks
+
+- The signed [Android v0.1.9 APKs](https://github.com/raiden6767/PrivCord2/actions/runs/51948429407/artifacts/17912114558) are the first build with automatic test update checks. The source CI passed emulator launch and found one Android retry fixture that used an update URL now rejected by the app. The follow-up makes the download interruption deterministic and keeps the production URL guard. [Source CI](https://github.com/raiden6767/PrivCord2/actions/runs/51948400444)
+- The desktop now interrupts an unfinished public WebSocket upgrade on entry into Private Network. The relay integration test covers public-server refusal of private-scoped connections alongside two isolated networks, unauthorized membership and relay restart. Profile-scoped app storage and private relay transport still remain open.
+- BitChat can receive bounded v2 routes addressed to the local peer. Forwarding and official-device tests remain open.
+
 ## Update channels
 
 Android test APKs built with the repository test certificate use the separate `Android-Test` feed. Its initial manifest is live and both APK hashes match the release. The build and prerelease for update-enabled source `179462d` are tracked in the runs below. [Live feed](https://github.com/raiden6767/PrivCord2/releases/tag/Android-Test) · [CI](https://github.com/raiden6767/PrivCord2/actions/runs/51948400444) · [Android build](https://github.com/raiden6767/PrivCord2/actions/runs/51948429407) · [Publication](https://github.com/raiden6767/PrivCord2/actions/runs/51948505579) Install an APK from the update-enabled source before testing its automatic check. Production Windows uses the PrivCord2 signed feed and requires the matching repository signing secret. The workspace token cannot list Actions secrets. [Deployment](docs/DEPLOYMENT.md)

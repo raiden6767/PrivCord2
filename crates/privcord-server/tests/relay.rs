@@ -160,6 +160,8 @@ async fn private_relays_require_membership_and_keep_mailboxes_separate() {
         (orchard_url.as_str(), Some("orchard"), Some(HARBOR_TOKEN)),
         (orchard_url.as_str(), Some("orchard"), None),
         (harbor_url.as_str(), Some("harbor"), Some(ORCHARD_TOKEN)),
+        (public_url.as_str(), Some("orchard"), Some(ORCHARD_TOKEN)),
+        (public_url.as_str(), Some("orchard"), None),
     ] {
         let result = private_connect(url, scope, token).await;
         assert!(

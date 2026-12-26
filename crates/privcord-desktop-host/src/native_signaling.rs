@@ -22,11 +22,11 @@ use privcord_engine::signaling::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     io::{Read, Write},
-    net::{TcpStream, ToSocketAddrs},
+    net::{Shutdown, TcpStream, ToSocketAddrs},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc::{channel, Receiver, Sender},
-        Arc,
+        Arc, Mutex,
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -34,6 +34,54 @@ use std::{
 use tungstenite::{client::IntoClientRequest, stream::MaybeTlsStream, Message, WebSocket};
 
 type Ws = WebSocket<MaybeTlsStream<TcpStream>>;
+#[derive(Default)]
+enum ConnectionState {
+    #[default]
+    Connecting,
+    Socket(TcpStream),
+    Cancelled,
+}
+
+#[derive(Default)]
+struct ConnectionAttempt(Mutex<ConnectionState>);
+
+impl ConnectionAttempt {
+    fn check(&self) -> Result<(), String> {
+        let state = self.0.lock().map_err(|_| "relay connection unavailable")?;
+        if matches!(*state, ConnectionState::Cancelled) {
+            return Err("relay connection cancelled".into());
+        }
+        Ok(())
+    }
+
+    fn attach(&self, socket: &TcpStream) -> Result<(), String> {
+        let mut state = self.0.lock().map_err(|_| "relay connection unavailable")?;
+        if matches!(*state, ConnectionState::Cancelled) {
+            let _ = socket.shutdown(Shutdown::Both);
+            return Err("relay connection cancelled".into());
+        }
+        *state = ConnectionState::Socket(socket.try_clone().map_err(|e| e.to_string())?);
+        Ok(())
+    }
+
+    fn cancel(&self) {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let ConnectionState::Socket(socket) =
+            std::mem::replace(&mut *state, ConnectionState::Cancelled)
+        {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+struct PendingHandshake {
+    id: u64,
+    attempt: Arc<ConnectionAttempt>,
+}
+
 type Handshake = (String, u64, Result<Ws, String>);
 /// Called with (mailbox, encoded sealed blob) for every blob that arrives.
 pub type BlobSink = Arc<dyn Fn(String, String) + Send + Sync>;
@@ -216,7 +264,7 @@ struct Worker {
     sockets: BTreeMap<String, Ws>,
     /// Read sockets round-robin: a 2 ms timeout per socket made idle CPU grow with relay count.
     next_socket: usize,
-    handshakes: BTreeMap<String, u64>,
+    handshakes: BTreeMap<String, PendingHandshake>,
     handshake_tx: Sender<Handshake>,
     handshake_rx: Receiver<Handshake>,
     next_handshake: u64,
@@ -425,6 +473,9 @@ impl Worker {
     fn stop_all(&mut self) {
         let out = self.mux.stop();
         self.apply(out);
+        for handshake in std::mem::take(&mut self.handshakes).into_values() {
+            handshake.attempt.cancel();
+        }
         for (_, mut s) in std::mem::take(&mut self.sockets) {
             let _ = s.close(None);
         }
@@ -480,7 +531,9 @@ impl Worker {
                         }
                     }
                     Action::Close { url } => {
-                        self.handshakes.remove(&url);
+                        if let Some(handshake) = self.handshakes.remove(&url) {
+                            handshake.attempt.cancel();
+                        }
                         if let Some(mut s) = self.sockets.remove(&url) {
                             let _ = s.close(None);
                         }
@@ -496,23 +549,34 @@ impl Worker {
         let tx = self.handshake_tx.clone();
         let socks = self.socks.clone();
         let address = url.to_owned();
+        let attempt = Arc::new(ConnectionAttempt::default());
+        let task = attempt.clone();
         let spawned = std::thread::Builder::new()
             .name("privcord-relay-connect".into())
             .spawn(move || {
-                let result = connect(&address, socks.as_deref());
+                let result = connect(&address, socks.as_deref(), &task);
                 let _ = tx.send((address, id, result));
             });
         if spawned.is_err() {
             return false;
         }
-        self.handshakes.insert(url.to_owned(), id);
+        if let Some(previous) = self
+            .handshakes
+            .insert(url.to_owned(), PendingHandshake { id, attempt })
+        {
+            previous.attempt.cancel();
+        }
         true
     }
 
     fn finish_handshakes(&mut self) -> bool {
         let mut busy = false;
         while let Ok((url, id, result)) = self.handshake_rx.try_recv() {
-            if self.handshakes.get(&url) != Some(&id) {
+            if self
+                .handshakes
+                .get(&url)
+                .is_none_or(|pending| pending.id != id)
+            {
                 continue;
             }
             self.handshakes.remove(&url);
@@ -690,7 +754,8 @@ fn socket_limits() -> tungstenite::protocol::WebSocketConfig {
 }
 
 /// Opens a WebSocket (TLS for `wss://`), through a SOCKS5 proxy when one is given.
-fn connect(url: &str, socks: Option<&str>) -> Result<Ws, String> {
+fn connect(url: &str, socks: Option<&str>, attempt: &ConnectionAttempt) -> Result<Ws, String> {
+    attempt.check()?;
     let request = url.into_client_request().map_err(|e| e.to_string())?;
     let uri = request.uri().clone();
     let host = uri
@@ -707,22 +772,26 @@ fn connect(url: &str, socks: Option<&str>) -> Result<Ws, String> {
             80
         });
     let tcp = match socks {
-        Some(proxy) => socks5(proxy, &host, port)?,
+        Some(proxy) => socks5(proxy, &host, port, attempt)?,
         None => {
             let addresses = (host.as_str(), port)
                 .to_socket_addrs()
                 .map_err(|e| e.to_string())?;
             let mut result = Err("no address".to_owned());
             for address in addresses {
+                attempt.check()?;
                 result = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT / 2)
                     .map_err(|e| e.to_string());
                 if result.is_ok() {
                     break;
                 }
             }
-            result?
+            let socket = result?;
+            attempt.attach(&socket)?;
+            socket
         }
     };
+    attempt.check()?;
     tcp.set_read_timeout(Some(CONNECT_TIMEOUT))
         .map_err(|e| e.to_string())?;
     tcp.set_write_timeout(Some(CONNECT_TIMEOUT))
@@ -757,7 +826,12 @@ fn connect(url: &str, socks: Option<&str>) -> Result<Ws, String> {
 }
 
 /// A minimal SOCKS5 CONNECT (no authentication), with the host name resolved by the proxy (Tor).
-fn socks5(proxy: &str, host: &str, port: u16) -> Result<TcpStream, String> {
+fn socks5(
+    proxy: &str,
+    host: &str,
+    port: u16,
+    attempt: &ConnectionAttempt,
+) -> Result<TcpStream, String> {
     let addr = proxy
         .trim_start_matches("socks5h://")
         .trim_start_matches("socks5://");
@@ -766,8 +840,10 @@ fn socks5(proxy: &str, host: &str, port: u16) -> Result<TcpStream, String> {
         .map_err(|e| e.to_string())?
         .next()
         .ok_or("bad proxy")?;
+    attempt.check()?;
     let mut s =
         TcpStream::connect_timeout(&proxy_addr, CONNECT_TIMEOUT).map_err(|e| e.to_string())?;
+    attempt.attach(&s)?;
     s.set_read_timeout(Some(CONNECT_TIMEOUT))
         .map_err(|e| e.to_string())?;
     s.write_all(&[5, 1, 0]).map_err(|e| e.to_string())?;

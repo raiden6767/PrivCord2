@@ -20,6 +20,7 @@ const HAS_RECIPIENT: u8 = 1;
 const HAS_SIGNATURE: u8 = 2;
 const IS_COMPRESSED: u8 = 4;
 const HAS_ROUTE: u8 = 8;
+const MAX_ROUTE_HOPS: usize = 7;
 /// Maximum value of a GATT characteristic.
 pub const MAX_BLE_CHUNK_BYTES: usize = 512;
 const BROADCAST: [u8; 8] = [0xff; 8];
@@ -27,7 +28,8 @@ const MAX_PAYLOAD: usize = 4_096;
 // Older transceivers can re-compress packets when reconstructing the signature preimage.
 const UNCOMPRESSED_TEXT_LIMIT: usize = 99;
 /// Largest complete signed wire packet accepted by the public codec.
-pub const MAX_PUBLIC_PACKET_BYTES: usize = 16 + 8 + 8 + MAX_PAYLOAD + 64 + 255;
+pub const MAX_PUBLIC_PACKET_BYTES: usize =
+    16 + 8 + 8 + 1 + MAX_ROUTE_HOPS * 8 + MAX_PAYLOAD + 64 + 255;
 const MAX_CLOCK_SKEW_MS: u64 = 10 * 60 * 1_000;
 const MAX_PUBLIC_PEERS: usize = 256;
 const MAX_SEEN_TEXTS: usize = 4_096;
@@ -63,6 +65,7 @@ struct Packet<'a> {
     timestamp: u64,
     sender: [u8; 8],
     recipient: Option<[u8; 8]>,
+    route: Option<&'a [u8]>,
     wire_payload: &'a [u8],
     compressed: bool,
 }
@@ -222,8 +225,10 @@ impl<'a> Packet<'a> {
         }
         let &[flags] = take(&mut input)?;
         let signed = flags & HAS_SIGNATURE != 0;
+        let routed = flags & HAS_ROUTE != 0;
         if (!directed && signed != matches!(kind, ANNOUNCE | TEXT))
-            || flags & !(HAS_RECIPIENT | HAS_SIGNATURE | IS_COMPRESSED) != 0
+            || flags & !(HAS_RECIPIENT | HAS_SIGNATURE | IS_COMPRESSED | HAS_ROUTE) != 0
+            || (routed && (version != 2 || !(directed || kind == FRAGMENT)))
         {
             return None;
         }
@@ -242,6 +247,29 @@ impl<'a> Packet<'a> {
             Some(recipient)
         } else if directed {
             return None;
+        } else {
+            None
+        };
+        let route = if routed {
+            let &[count] = take(&mut input)?;
+            let count = usize::from(count);
+            let destination = recipient?;
+            if destination == BROADCAST || !(1..=MAX_ROUTE_HOPS).contains(&count) {
+                return None;
+            }
+            let (hops, rest) = input.split_at_checked(count * 8)?;
+            let (hop_ids, _) = hops.as_chunks::<8>();
+            for (index, hop) in hop_ids.iter().enumerate() {
+                if *hop == BROADCAST
+                    || *hop == sender
+                    || *hop == destination
+                    || hop_ids.get(..index)?.contains(hop)
+                {
+                    return None;
+                }
+            }
+            input = rest;
+            Some(hops)
         } else {
             None
         };
@@ -264,6 +292,7 @@ impl<'a> Packet<'a> {
                 timestamp,
                 sender,
                 recipient,
+                route,
                 wire_payload: payload,
                 compressed: flags & IS_COMPRESSED != 0,
             },
@@ -297,7 +326,8 @@ impl<'a> Packet<'a> {
         bytes.extend(self.timestamp.to_be_bytes());
         let flags = (u8::from(self.recipient.is_some()) * HAS_RECIPIENT)
             | (u8::from(signature.is_some()) * HAS_SIGNATURE)
-            | (u8::from(self.compressed) * IS_COMPRESSED);
+            | (u8::from(self.compressed) * IS_COMPRESSED)
+            | (u8::from(self.route.is_some()) * HAS_ROUTE);
         bytes.push(flags);
         let len = u16::try_from(self.wire_payload.len()).unwrap_or_default();
         if self.version == 1 {
@@ -308,6 +338,10 @@ impl<'a> Packet<'a> {
         bytes.extend(self.sender);
         if let Some(recipient) = self.recipient {
             bytes.extend(recipient);
+        }
+        if let Some(hops) = self.route {
+            bytes.push(u8::try_from(hops.len() / 8).unwrap_or_default());
+            bytes.extend(hops);
         }
         bytes.extend(self.wire_payload);
         if let Some(signature) = signature {
@@ -468,6 +502,7 @@ impl FragmentAssembler {
         let (inner, _) = Packet::decode_wire(&wire, now)?;
         (inner.sender == fragment.sender
             && inner.recipient == fragment.recipient
+            && inner.route == fragment.route
             && inner.timestamp == fragment.timestamp
             && inner.kind == set.kind)
             .then_some(wire)
@@ -675,6 +710,7 @@ fn encode_local(
         timestamp,
         sender: peer_id(noise_key),
         recipient: None,
+        route: None,
         wire_payload: payload,
         compressed: false,
     };
@@ -715,6 +751,7 @@ mod tests {
                 timestamp: NOW,
                 sender,
                 recipient: None,
+                route: None,
                 wire_payload: &payload,
                 compressed: false,
             }
@@ -879,6 +916,7 @@ mod tests {
                 timestamp: NOW,
                 sender: peer.id(),
                 recipient: None,
+                route: None,
                 wire_payload: &wire_payload,
                 compressed: true,
             };
@@ -930,6 +968,7 @@ mod tests {
             timestamp: NOW,
             sender: peer.id(),
             recipient: Some(BROADCAST),
+            route: None,
             wire_payload: b"hello",
             compressed: false,
         };

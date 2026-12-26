@@ -244,6 +244,8 @@ impl App {
             }
             let Some(bearer) = bearer else { return false };
             bearer
+        } else if headers.contains_key("x-privcord-network") {
+            return false;
         } else if tokens.is_empty() {
             return true;
         } else {
