@@ -36,6 +36,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     steps:
       - name: Collect and verify packages
         env:
@@ -54,8 +55,15 @@ jobs:
           verify_run() {
             local run_id="$1" workflow="$2"
             [[ "$run_id" =~ ^[0-9]+$ ]]
-            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" |
-              jq -e --arg sha "$source" --arg path ".github/workflows/$workflow"                 '.head_sha == $sha and .conclusion == "success" and .path == $path' >/dev/null
+            local run
+            run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")
+            jq -e --arg sha "$source" --arg path ".github/workflows/$workflow" \
+              '.head_sha == $sha and .path == $path' <<< "$run" >/dev/null
+            if [[ "$(jq -r .status <<< "$run")" != completed ]]; then
+              gh run watch "$run_id" --repo "$GITHUB_REPOSITORY" --interval 30 --exit-status
+              run=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")
+            fi
+            jq -e '.conclusion == "success"' <<< "$run" >/dev/null
           }
           verify_run "$CI_RUN" ci.yml
           verify_run "$ANDROID_RUN" test-builds.yml
