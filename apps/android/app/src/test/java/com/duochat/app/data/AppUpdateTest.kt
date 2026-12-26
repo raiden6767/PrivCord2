@@ -30,6 +30,35 @@ class AppUpdateTest {
     }
 
     @Test
+    fun `test updates select their ABI and stay on immutable PrivCord2 prereleases`() {
+        val base = AppUpdate.RELEASE_DOWNLOADS + "test-12a83dd/"
+        val arm64 = base + "PrivCord2-Android-arm64-v8a.apk"
+        val arm = base + "PrivCord2-Android-armeabi-v7a.apk"
+        val manifest = """
+            {"versionCode":7,"versionName":"0.1.7","apks":{
+              "arm64-v8a":{"url":"$arm64","sha256":"$sha"},
+              "armeabi-v7a":{"url":"$arm","sha256":"$sha"}
+            }}
+        """.trimIndent()
+        assertEquals(arm64, AppUpdate.parse(manifest, "arm64-v8a")?.url)
+        assertEquals(arm, AppUpdate.parse(manifest, "armeabi-v7a")?.url)
+        assertNull(AppUpdate.parse(manifest, "x86_64"))
+        assertNull(AppUpdate.parse(manifest))
+        assertNull(AppUpdate.parse(json(), "arm64-v8a"))
+        assertNull(AppUpdate.parse(manifest.replace(arm64, arm), "arm64-v8a"))
+        assertNull(AppUpdate.parse(manifest.replace(arm64, AppUpdate.BASE + "PrivCord.apk"), "arm64-v8a"))
+        assertNull(AppUpdate.parse(manifest.replace(arm64, "$arm64?other=true"), "arm64-v8a"))
+    }
+
+    @Test
+    fun `test APKs can update an ARMv7 device and stable releases retain the ARM64 feed`() {
+        val supported = listOf("armeabi-v7a")
+        assertEquals("armeabi-v7a", AppUpdate.compatibleAbi(supported, true))
+        assertNull(AppUpdate.compatibleAbi(supported, false))
+        assertEquals("arm64-v8a", AppUpdate.compatibleAbi(listOf("arm64-v8a", "armeabi-v7a"), true))
+    }
+
+    @Test
     fun `only a higher version code is an update`() {
         val info = AppUpdate.parse(json())!!
         assertTrue(AppUpdate.isNewer(info, 6))

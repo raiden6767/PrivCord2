@@ -38,9 +38,9 @@
 
 - Android's navigation rerun passed the unit tests and emulator launch at `d1e4d91`. The follow-up `3163a6b` exposes the private inbox. Its build was queued before the official Android source review identified signed Noise frames. Use a candidate that includes the follow-up verification for signed frames and fresh sessions on replacement BLE links. [Navigation CI](https://github.com/raiden6767/PrivCord2/actions/runs/51915310987) · [Initial private inbox CI](https://github.com/raiden6767/PrivCord2/actions/runs/51916527644)
 
-- `12a83ddafeef9420569f3ecdb6c156d4d2031197` passed all eight CI jobs. The signed v0.1.6 APKs were downloaded and verified against the manifest and repository test certificate. Local copies are under `/workspace/shared/downloads/PrivCord2-12a83dd/`. Android, Linux desktop and server binaries for the same source feed the prerelease workflow for `test-12a83dd`. [CI](https://github.com/raiden6767/PrivCord2/actions/runs/51917127722) · [APK](https://github.com/raiden6767/PrivCord2/actions/runs/51945777479/artifacts/17911950973) · [Linux](https://github.com/raiden6767/PrivCord2/actions/runs/51945826526) · [Server](https://github.com/raiden6767/PrivCord2/actions/runs/51945777057) · [Publication](https://github.com/raiden6767/PrivCord2/actions/runs/51945923923)
+- `12a83ddafeef9420569f3ecdb6c156d4d2031197` passed all eight CI jobs. The signed v0.1.6 APKs were downloaded and verified against the manifest and repository test certificate. Local copies are under `/workspace/shared/downloads/PrivCord2-12a83dd/`. The public `test-12a83dd` prerelease now contains the verified Android, Windows and Linux desktop packages. Server builds are added from individually successful platform jobs for that source. [CI](https://github.com/raiden6767/PrivCord2/actions/runs/51917127722) · [APK](https://github.com/raiden6767/PrivCord2/actions/runs/51945777479/artifacts/17911950973) · [Linux](https://github.com/raiden6767/PrivCord2/actions/runs/51945826526) · [Server](https://github.com/raiden6767/PrivCord2/actions/runs/51945777057) · [Published prerelease](https://github.com/raiden6767/PrivCord2/releases/tag/test-12a83dd)
 
-- `8b0cd20` moved BitChat into the Android navigation stack and adopted the app’s chat surfaces. The follow-up adds the encrypted delivered receipt and shows Delivered only for the matching peer and message. [Android UI CI](https://github.com/raiden6767/PrivCord2/actions/runs/51946590252) · [UI APK run](https://github.com/raiden6767/PrivCord2/actions/runs/51946589137)
+- `8b0cd20` moved BitChat into the Android navigation stack and adopted the app’s chat surfaces. The signed v0.1.7 UI APKs and source manifest were verified. The follow-up adds the encrypted delivered receipt and shows Delivered only for the matching peer and message. [Android UI CI](https://github.com/raiden6767/PrivCord2/actions/runs/51946590252) · [UI APKs](https://github.com/raiden6767/PrivCord2/actions/runs/51946589137/artifacts/17912115958)
 
 ## Cross-platform test release
 
@@ -55,6 +55,10 @@
 4. Collect packet captures across restrictive mode transitions, physical-device and official-client results, independent-provider failover measurements, and an independent security review. Record the build and environment for each result. The Cloud checkout has no physical phones, Android SDK, or Windows installation. The emulator and Windows package checks run in GitHub Actions.
 
 5. After the Master PRD interoperability work, integrate Matrix with an established SDK and test message exchange with an official client and an authorized homeserver. Keep Matrix identities and connectivity separate from PrivCord private profiles. Scope further app integrations with the user.
+
+## Update channels
+
+Android test APKs built with the repository test certificate use the separate `Android-Test` feed. Install an APK from the update-enabled source before testing its automatic check. Production Windows uses the PrivCord2 signed feed and requires the matching repository signing secret. The workspace token cannot list Actions secrets. [Deployment](docs/DEPLOYMENT.md)
 
 ## Local verification
 

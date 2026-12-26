@@ -19,13 +19,11 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 
-/** Bumped each time the app comes to the front, so the start-up check can run again; remembers when it last ran. */
 /** The state of a running or finished update download, shared by [UpdateService] and the buttons that start it. */
 data class UpdateDownload(val busy: Boolean = false, val percent: Int = 0, val message: String? = null)
 
 object UpdateSignal {
     val download = mutableStateOf(UpdateDownload())
-    val resumes = mutableStateOf(0)
     @Volatile var lastCheck = 0L
 }
 
@@ -39,17 +37,18 @@ object AppUpdater {
     /** Failure if the server could not be reached or the file is not ours; success(null) when already up to date. */
     suspend fun latest(context: Context): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
         runCatching {
-            // Only the 64-bit APK is published; a 32-bit phone cannot install it, so it is not offered.
-            if (!Build.SUPPORTED_ABIS.contains("arm64-v8a")) return@runCatching null
+            val testBuild = BuildConfig.PRIVCORD_TEST_UPDATES
+            val abi = AppUpdate.compatibleAbi(Build.SUPPORTED_ABIS.toList(), testBuild) ?: return@runCatching null
+            val manifestUrl = if (testBuild) AppUpdate.TEST_INFO_URL else AppUpdate.INFO_URL
             val settings = SettingsRepository(context).settings
             requireUpdateAllowed(settings.value.network)
             // Not from a cache: GitHub's download address can be served stale for minutes, and "is there a newer build" must
             // be answered with the latest file (the changing query makes a shared cache fetch it again).
-            val body = withConnection(AppUpdate.INFO_URL + "?t=" + System.currentTimeMillis() / 60_000) { conn ->
+            val body = withConnection(manifestUrl + "?t=" + System.currentTimeMillis() / 60_000) { conn ->
                 conn.inputStream.use { it.readBytes().decodeToString() }
             }
             requireUpdateAllowed(settings.value.network)
-            val info = AppUpdate.parse(body) ?: error("The update information is not valid.")
+            val info = AppUpdate.parse(body, abi.takeIf { testBuild }) ?: error("The update information is not valid.")
             info.takeIf { AppUpdate.isNewer(it, BuildConfig.VERSION_CODE) }
         }
     }
@@ -57,6 +56,12 @@ object AppUpdater {
     /** Downloads the APK into an install session and hands it to Android, which asks the user to confirm. */
     suspend fun install(context: Context, info: UpdateInfo, progress: (Int) -> Unit): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
+            val testBuild = BuildConfig.PRIVCORD_TEST_UPDATES
+            val abi = AppUpdate.compatibleAbi(Build.SUPPORTED_ABIS.toList(), testBuild)
+                ?: error("There is no update for this device.")
+            check(AppUpdate.isEligible(info, abi.takeIf { testBuild }) && AppUpdate.isNewer(info, BuildConfig.VERSION_CODE)) {
+                "The update does not belong to this app version or device."
+            }
             val settings = SettingsRepository(context).settings
             requireUpdateAllowed(settings.value.network)
             val installer = context.packageManager.packageInstaller

@@ -1,4 +1,12 @@
 {
+  "privcord2-update-feeds": [
+    {
+      "title": "PrivCord2 update feeds",
+      "areas": ["Android", "Windows"],
+      "changed": "Android test APKs check their own verified test releases while open, and the Windows updater checks PrivCord2’s signed release feed.",
+      "why": "Each app can offer newer builds from the channel and repository it was built to trust."
+    }
+  ],
   "bitchat-private-delivery": [
     {
       "title": "Delivery confirmation for private BitChat messages",

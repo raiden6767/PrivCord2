@@ -50,6 +50,8 @@ android {
         // The automatic builds pass their run number, so every build is newer than the last (updates need that).
         versionCode = (project.findProperty("duochat.versionCode") as String?)?.toIntOrNull() ?: 1
         versionName = (project.findProperty("duochat.versionName") as String?) ?: "0.1.0"
+        val testUpdates = releaseKeystore == null && project.findProperty("duochat.ciSign") == "true"
+        buildConfigField("boolean", "PRIVCORD_TEST_UPDATES", testUpdates.toString())
 
 
         buildConfigString("CONVERSATION_ID", setting("duochat.conversationId", "duo"))

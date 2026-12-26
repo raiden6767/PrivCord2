@@ -40,6 +40,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.duochat.app.ble.AndroidBleEnvironment
 import com.duochat.app.ble.BleAvailability
 import com.duochat.app.ble.BlePermissions
@@ -105,11 +106,6 @@ class MainActivity : FragmentActivity() {
     override fun onStart() {
         super.onStart()
         chatModel.onScreenStarted()
-    }
-
-    override fun onResume() {
-        super.onResume()
-        com.duochat.app.UpdateSignal.resumes.value++
     }
 
     override fun onStop() {
@@ -263,18 +259,28 @@ private fun RootScreen(viewModel: AppViewModel) {
     // alive in the background, so "opening" the app is only a resume), at most every six hours. Never while Hide my IP or Tor
     // is on; "Later" snoozes it for 3 days.
     var update by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<com.duochat.app.data.UpdateInfo?>(null) }
-    val resumes = com.duochat.app.UpdateSignal.resumes.value
     val updatesAllowed = com.duochat.app.data.AppUpdate.mayCheck(settings.network)
-    LaunchedEffect(settings.updateChecks, updatesAllowed, resumes) {
-        val now = System.currentTimeMillis()
-        if (update == null && settings.updateChecks && updatesAllowed &&
-            com.duochat.app.data.AppUpdate.dueForCheck(com.duochat.app.UpdateSignal.lastCheck, now)
-        ) {
-            // Only a finished look counts: a failed one (no network yet) or one cut short is tried again at the next resume.
-            com.duochat.app.AppUpdater.latest(context).onSuccess {
-                com.duochat.app.UpdateSignal.lastCheck = now
-                // "Later" puts off the build that was shown, not every build after it: a newer one is offered at once.
-                if (it != null && com.duochat.app.data.AppUpdate.shouldOffer(it, settings.updateSnoozedUntil, settings.updateSnoozedFor, now)) update = it
+    LaunchedEffect(settings.updateChecks, updatesAllowed, lifecycleOwner) {
+        if (!settings.updateChecks || !updatesAllowed) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                val now = System.currentTimeMillis()
+                val lastCheck = com.duochat.app.UpdateSignal.lastCheck
+                val interval = com.duochat.app.data.AppUpdate.RECHECK_MS
+                if (!com.duochat.app.data.AppUpdate.dueForCheck(lastCheck, now)) {
+                    kotlinx.coroutines.delay((lastCheck + interval - now).coerceAtLeast(1_000L))
+                    continue
+                }
+                com.duochat.app.AppUpdater.latest(context).onSuccess { info ->
+                    com.duochat.app.UpdateSignal.lastCheck = now
+                    val current = viewModel.settings.value
+                    if (info != null && com.duochat.app.data.AppUpdate.shouldOffer(
+                            info, current.updateSnoozedUntil, current.updateSnoozedFor, now,
+                        )
+                    ) update = info
+                }
+                // Retry a failed request on the next resume, or after the regular interval.
+                kotlinx.coroutines.delay(interval)
             }
         }
     }

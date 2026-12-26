@@ -230,19 +230,19 @@ jobs:
           base="https://github.com/$GITHUB_REPOSITORY/releases/download"
           tags=()
           if [ "$ANDROID_ONLY" != true ]; then
-            # Windows: the installer, and (when it was signed) the update description the app reads.
+            # Update clients require a signed installer. Keep the current feed intact without one.
             exe=$(ls out/duochat-windows-unsigned/*-setup.exe)
-            cp "$exe" PrivCord-setup.exe
-            gh release upload Windows PrivCord-setup.exe --clobber --repo "$GITHUB_REPOSITORY"
-            if [ -f "$exe.sig" ]; then
-              jq -n --arg v "0.1.$n" --arg s "$(cat "$exe.sig")" --arg u "$base/Windows/PrivCord-setup.exe" --arg d "$(date -u +%FT%TZ)" \
-                '{version:$v,notes:"",pub_date:$d,platforms:{"windows-x86_64":{signature:$s,url:$u}}}' > latest.json
-              gh release upload Windows latest.json --clobber --repo "$GITHUB_REPOSITORY"
-            else
-              echo "No update signature (the TAURI_SIGNING_PRIVATE_KEY secret is not set): latest.json not published."
+            if [[ ! -s "$exe.sig" ]]; then
+              echo "Windows update publication requires TAURI_SIGNING_PRIVATE_KEY."
+              exit 1
             fi
-            # The old, versioned file name is replaced by the fixed one above.
-            gh release delete-asset Windows PrivCord_0.1.0_x64-setup.exe --yes --repo "$GITHUB_REPOSITORY" || true
+            cp "$exe" PrivCord-setup.exe
+            jq -n --arg v "0.1.$n" --arg s "$(cat "$exe.sig")" --arg u "$base/Windows/PrivCord-setup.exe" --arg d "$(date -u +%FT%TZ)" \
+              '{version:$v,notes:"",pub_date:$d,platforms:{"windows-x86_64":{signature:$s,url:$u}}}' > latest.json
+            if ! gh release view Windows --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              gh release create Windows --target "$SOURCE_SHA" --draft --title "PrivCord2 Windows installer" --repo "$GITHUB_REPOSITORY"
+            fi
+            gh release upload Windows PrivCord-setup.exe latest.json --clobber --repo "$GITHUB_REPOSITORY"
             tags+=(Windows)
           fi
           if [ "$WINDOWS_ONLY" != true ]; then
