@@ -265,13 +265,13 @@ open class ScreensRenderTest {
             }
         }
         compose.mainClock.autoAdvance = true
-        compose.onNodeWithText("New chat").performClick()
-        compose.onNodeWithText("Nearby BitChat").performClick()
+        compose.onNodeWithContentDescription("New chat").performSemanticsAction(SemanticsActions.OnClick) { it() }
+        compose.onNodeWithText("Nearby BitChat").performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { it() }
         compose.runOnIdle {
             org.junit.Assert.assertEquals(1, opens)
             chats.value = emptyList()
         }
-        compose.onNodeWithText("Nearby BitChat").performClick()
+        compose.onNodeWithText("Nearby BitChat").performScrollTo().performSemanticsAction(SemanticsActions.OnClick) { it() }
         compose.runOnIdle { org.junit.Assert.assertEquals(2, opens) }
     }
 

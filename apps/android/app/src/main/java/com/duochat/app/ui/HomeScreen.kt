@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -71,6 +72,8 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.runtime.LaunchedEffect
@@ -166,7 +169,7 @@ fun HomeScreen(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                     shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.navigationBarsPadding(),
+                    modifier = Modifier.navigationBarsPadding().semantics { contentDescription = "New chat" },
                 )
             }
         },
@@ -331,7 +334,7 @@ fun HomeScreen(
 
     if (sheetOpen) {
         ModalBottomSheet(onDismissRequest = { sheetOpen = false }, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
-            Column(Modifier.padding(bottom = 24.dp).navigationBarsPadding()) {
+            Column(Modifier.padding(bottom = 24.dp).navigationBarsPadding().verticalScroll(rememberScrollState())) {
                 Text(
                     "Start something", style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(start = 24.dp, end = 24.dp, bottom = 8.dp),
@@ -506,7 +509,7 @@ private fun DuoLink() {
 @Composable
 private fun EmptyHome(onAddFriend: () -> Unit, onChannels: () -> Unit, onNearbyBitChat: (() -> Unit)?) {
     Column(
-        Modifier.fillMaxSize().padding(horizontal = 32.dp).navigationBarsPadding(),
+        Modifier.fillMaxSize().padding(horizontal = 32.dp).navigationBarsPadding().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
