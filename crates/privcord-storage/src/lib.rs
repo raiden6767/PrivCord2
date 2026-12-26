@@ -11,6 +11,7 @@
 //! * statements are prepared and cached, and one connection is owned for the store's whole life.
 
 use privcord_domain::{
+    limits::MAX_STORED_FILE_BYTES,
     message::{ChatMessage, DeliveryState, MessageKind, ReplyRef, TransportKind},
     privacy::ContactTrust,
     ConversationId, GroupId, MessageId, UserId,
@@ -19,7 +20,7 @@ use privcord_ports::{
     EraseScope, OutboxEntry, Storage, StorageError, StorageOp, StoredContact, StoredFile,
     StoredMessage, StoredMessageMeta, StoredReaction,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use std::{
     path::Path,
     sync::{Mutex, MutexGuard},
@@ -490,6 +491,31 @@ fn parse_state(s: &str) -> Option<DeliveryState> {
     })
 }
 
+/// Check the replacement size against the database's shared attachment budget.
+fn check_attachment_room(
+    tx: &rusqlite::Transaction<'_>,
+    replacing_file: Option<&str>,
+    replacing_part: Option<&str>,
+    size: u64,
+) -> Result<(), StorageError> {
+    let used: i64 = tx
+        .query_row(
+            "SELECT
+                (SELECT COALESCE(SUM(COALESCE(size, length(bytes))), 0) FROM files
+                 WHERE ?1 IS NULL OR message_id != ?1) +
+                (SELECT COALESCE(SUM(size), 0) FROM file_stage
+                 WHERE ?2 IS NULL OR message_id != ?2)",
+            params![replacing_file, replacing_part],
+            |row| row.get(0),
+        )
+        .map_err(unavailable)?;
+    let used = u64::try_from(used).map_err(|_| StorageError::Corrupt)?;
+    if used.saturating_add(size) > MAX_STORED_FILE_BYTES {
+        return Err(StorageError::Full);
+    }
+    Ok(())
+}
+
 fn apply_op(tx: &rusqlite::Transaction<'_>, op: &StorageOp) -> Result<(), StorageError> {
     let rej = |_| StorageError::Rejected;
     match op {
@@ -700,6 +726,7 @@ fn apply_op(tx: &rusqlite::Transaction<'_>, op: &StorageOp) -> Result<(), Storag
             }
         }
         StorageOp::PutFile(f) => {
+            check_attachment_room(tx, Some(f.message_id.as_str()), None, f.bytes.len() as u64)?;
             tx.execute(
                 "DELETE FROM file_chunks WHERE message_id = ?1 AND message_id NOT IN (SELECT message_id FROM file_stage)",
                 params![f.message_id.as_str()],
@@ -1222,9 +1249,12 @@ impl Storage for SqliteStorage {
         if end > size {
             return Err(StorageError::Rejected);
         }
-        let conn = self.lock();
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(unavailable)?;
         // A file already stored under this id owns its chunks: a late piece must not reset them.
-        let committed: Option<Option<i64>> = conn
+        let committed: Option<Option<i64>> = tx
             .query_row(
                 "SELECT size FROM files WHERE message_id = ?1",
                 params![id.as_str()],
@@ -1235,7 +1265,7 @@ impl Storage for SqliteStorage {
         if matches!(committed, Some(Some(_))) {
             return Err(StorageError::Rejected);
         }
-        let have: Option<i64> = conn
+        let have: Option<i64> = tx
             .query_row(
                 "SELECT size FROM file_stage WHERE message_id = ?1",
                 params![id.as_str()],
@@ -1246,8 +1276,8 @@ impl Storage for SqliteStorage {
         let size_i = i64::try_from(size).map_err(|_| StorageError::Rejected)?;
         // One transaction: a crash between clearing the old pieces and listing the new size would leave the old size listed
         // over missing pieces, which read back as zeros.
-        let tx = conn.unchecked_transaction().map_err(unavailable)?;
         if have != Some(size_i) {
+            check_attachment_room(&tx, None, Some(id.as_str()), size)?;
             // Another file under this id (or none yet): start from nothing.
             tx.execute(
                 "DELETE FROM file_chunks WHERE message_id = ?1",
@@ -1289,26 +1319,31 @@ impl Storage for SqliteStorage {
     }
 
     fn part_drop(&self, id: &MessageId) -> Result<(), StorageError> {
-        let conn = self.lock();
-        conn.execute(
+        let mut conn = self.lock();
+        let tx = conn.transaction().map_err(unavailable)?;
+        tx.execute(
             "DELETE FROM file_stage WHERE message_id = ?1",
             params![id.as_str()],
         )
         .map_err(unavailable)?;
         // The rows stay if the id is also a stored file's (a part is dropped after it was committed).
-        conn.execute(
+        tx.execute(
             "DELETE FROM file_chunks WHERE message_id = ?1
              AND message_id NOT IN (SELECT message_id FROM files WHERE size IS NOT NULL)",
             params![id.as_str()],
         )
         .map_err(unavailable)?;
+        tx.commit().map_err(unavailable)?;
         reclaim(&conn);
         Ok(())
     }
 
     fn part_sweep(&self, keep: &[MessageId]) -> Result<(), StorageError> {
-        let conn = self.lock();
-        let mut stmt = conn
+        let mut conn = self.lock();
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(unavailable)?;
+        let mut stmt = tx
             .prepare_cached("SELECT message_id FROM file_stage")
             .map_err(unavailable)?;
         let ids: Vec<String> = stmt
@@ -1319,18 +1354,19 @@ impl Storage for SqliteStorage {
         drop(stmt);
         for id in ids {
             if !keep.iter().any(|k| k.as_str() == id) {
-                conn.execute("DELETE FROM file_stage WHERE message_id = ?1", params![id])
+                tx.execute("DELETE FROM file_stage WHERE message_id = ?1", params![id])
                     .map_err(unavailable)?;
             }
         }
         // Rows that belong to neither a file being received nor a stored file (left by a crash, or by a message that was
         // deleted) go too.
-        conn.execute(
+        tx.execute(
             "DELETE FROM file_chunks WHERE message_id NOT IN (SELECT message_id FROM file_stage)
              AND message_id NOT IN (SELECT message_id FROM files WHERE size IS NOT NULL)",
             [],
         )
         .map_err(unavailable)?;
+        tx.commit().map_err(unavailable)?;
         reclaim(&conn);
         Ok(())
     }

@@ -33,7 +33,7 @@ use privcord_domain::{
 use privcord_domain::{
     channel::normalize_channel_name,
     files::{file_chunks, AssembleResult, BeginOutcome, FileAssembler, FileChunk, FileOffer},
-    limits::PROTOCOL_VERSION,
+    limits::{MAX_STORED_FILE_BYTES, PROTOCOL_VERSION},
     link_policy::{
         due_links, is_initiator, LinkInfo, LivenessMonitor, LivenessTick, PendingGroupBuffer,
         MAX_CONNECTING, MAX_LINKS, PING_INTERVAL_MS,
@@ -99,8 +99,6 @@ pub const MAX_FRAME_BYTES: usize = 128 * 1024;
 /// How often the person is told that storing something failed.
 const STORAGE_TROUBLE_REPEAT_MS: i64 = 60 * 60 * 1000;
 
-const MAX_STORED_FILE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-
 /// Room a file of `size` bytes needs while it is staged or received: its own size, an eighth over for the database's
 /// overhead, and 64 MiB so the device is not left with none.
 pub(crate) fn free_space_needed(size: usize) -> u64 {
@@ -113,25 +111,6 @@ fn over_storage_cap(stored: u64, offered: usize) -> bool {
     stored.saturating_add(offered as u64) > MAX_STORED_FILE_BYTES
 }
 
-#[cfg(test)]
-mod storage_cap_tests {
-    use super::{free_space_needed, over_storage_cap, MAX_STORED_FILE_BYTES};
-
-    #[test]
-    fn a_file_needs_its_size_an_eighth_over_and_a_margin() {
-        assert_eq!(free_space_needed(0), 64 << 20);
-        assert_eq!(free_space_needed(800), 800 + 100 + (64 << 20));
-        assert!(free_space_needed(usize::MAX) >= u64::MAX / 2);
-    }
-
-    #[test]
-    fn an_offer_that_would_pass_the_cap_is_turned_away() {
-        assert!(!over_storage_cap(0, 1_000_000));
-        assert!(!over_storage_cap(MAX_STORED_FILE_BYTES - 10, 10));
-        assert!(over_storage_cap(MAX_STORED_FILE_BYTES - 10, 11));
-        assert!(over_storage_cap(u64::MAX, 1));
-    }
-}
 const PQ_SETUP_MS: i64 = 10_000;
 /// A link that is open but whose own handshake never finishes (the other side froze, does not know us, or dropped our hello)
 /// is dropped after this long, so it cannot hold one of the few dial slots for ever.
@@ -4486,4 +4465,24 @@ fn id_is_from(id: &MessageId, author: &UserId) -> bool {
     id.as_str()
         .strip_prefix(author_tag(author).as_str())
         .is_some_and(|rest| rest.starts_with('-'))
+}
+
+#[cfg(test)]
+mod storage_cap_tests {
+    use super::{free_space_needed, over_storage_cap, MAX_STORED_FILE_BYTES};
+
+    #[test]
+    fn a_file_needs_its_size_an_eighth_over_and_a_margin() {
+        assert_eq!(free_space_needed(0), 64 << 20);
+        assert_eq!(free_space_needed(800), 800 + 100 + (64 << 20));
+        assert!(free_space_needed(usize::MAX) >= u64::MAX / 2);
+    }
+
+    #[test]
+    fn an_offer_that_would_pass_the_cap_is_turned_away() {
+        assert!(!over_storage_cap(0, 1_000_000));
+        assert!(!over_storage_cap(MAX_STORED_FILE_BYTES - 10, 10));
+        assert!(over_storage_cap(MAX_STORED_FILE_BYTES - 10, 11));
+        assert!(over_storage_cap(u64::MAX, 1));
+    }
 }

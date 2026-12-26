@@ -1,4 +1,12 @@
 {
+  "shared-attachment-quota": [
+    {
+      "title": "Concurrent files share one storage budget",
+      "areas": ["android", "windows", "linux"],
+      "changed": "Files being transferred reserve space from the same 8 GiB budget as saved attachments.",
+      "why": "Several simultaneous transfers can fill storage even when each file fits on its own."
+    }
+  ],
   "stop-file-send": [
     {
       "title": "Stop sending a file",

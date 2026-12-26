@@ -37,6 +37,8 @@ pub enum StorageError {
     Corrupt,
     #[error("the database was written by a newer version")]
     NewerVersion,
+    #[error("the attachment storage limit has been reached")]
+    Full,
     #[error("storage rejected the operation")]
     Rejected,
 }
