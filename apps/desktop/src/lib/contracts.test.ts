@@ -24,10 +24,13 @@ const text = (paths: string[]) => paths.map((p) => readFileSync(p, 'utf8')).join
 describe('engine and screens agree', () => {
   const rust = text(files(join(root, 'crates'), '.rs')) + text(files(join(root, 'apps/desktop/src-tauri/src'), '.rs'));
 
-  it('both message menus call the guarded queued-send cancellation action', () => {
+  it('both message menus call the guarded send cancellation actions', () => {
     expect(text([join(root, 'apps/desktop/src/components/ChatLayout.tsx')])).toContain("'cancel_queued_send'");
     expect(text([join(root, 'apps/android/app/src/main/java/com/duochat/app/ui/ChatScreen.kt')])).toContain('"cancel_queued_send"');
     expect(text([join(root, 'crates/privcord-engine/src/core/chat_tools.rs')])).toContain('"cancel_queued_send" =>');
+    expect(text([join(root, 'apps/desktop/src/components/ChatLayout.tsx')])).toContain("'stop_file_send'");
+    expect(text([join(root, 'apps/android/app/src/main/java/com/duochat/app/ui/ChatScreen.kt')])).toContain('"stop_file_send"');
+    expect(text([join(root, 'crates/privcord-engine/src/core/chat_tools.rs')])).toContain('"stop_file_send" =>');
   });
 
   it('both apps wait through a relay retry and the reply delay', () => {

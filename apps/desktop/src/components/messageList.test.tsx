@@ -27,7 +27,31 @@ it.each([false, true])('passes the message ID when cancelling a queued text (gro
     .find(button => button.textContent === 'Cancel and remove queued send');
   expect(action).toBeDefined();
   await act(async () => action!.click());
-  expect(cancel).toHaveBeenCalledExactlyOnceWith('queued');
+  expect(cancel).toHaveBeenCalledExactlyOnceWith('queued', false);
+  act(() => root.unmount());
+  host.remove();
+});
+
+it('offers to stop a file that is sending and passes the file flag', async () => {
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const cancel = vi.fn();
+  const sending = message('sending', 'me', 'file.txt', true, { type: 'file', deliveryState: 'SENT' });
+  const delivered = message('delivered', 'me', 'old.txt', true, { type: 'file', deliveryState: 'DELIVERED' });
+  await act(async () => root.render(
+    <MessageList convId="ann" messages={[sending, delivered]} isGroup={false} empty="" onRetry={() => undefined}
+      onReply={() => undefined} loadFile={async () => null} onCancelQueued={cancel} />,
+  ));
+  const menus = host.querySelectorAll<HTMLButtonElement>('[aria-label="More actions"]');
+  await act(async () => menus[1]!.click());
+  expect(host.querySelector('[role="menu"]')?.textContent).not.toContain('Stop sending file');
+  await act(async () => menus[0]!.click());
+  const action = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+    .find(button => button.textContent === 'Stop sending file');
+  expect(action).toBeDefined();
+  await act(async () => action!.click());
+  expect(cancel).toHaveBeenCalledExactlyOnceWith('sending', true);
   act(() => root.unmount());
   host.remove();
 });

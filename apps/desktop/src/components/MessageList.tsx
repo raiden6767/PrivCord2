@@ -484,7 +484,7 @@ export function MessageList({
   onFocused?: () => void;
   onReact?: (messageId: string, emoji: string) => void;
   onDelete?: (messageId: string, everyone: boolean) => void;
-  onCancelQueued?: (messageId: string) => void;
+  onCancelQueued?: (messageId: string, file: boolean) => void;
   /** Show who got the message and how. */
   onDetails?: (message: UiMessage) => void;
   messages: UiMessage[];
@@ -810,9 +810,10 @@ export function MessageList({
                         </button>
                       ) : null}
                       {onCancelQueued && own && !message.deleted &&
-                        message.type === 'text' && message.deliveryState === 'QUEUED' ? (
-                        <button type="button" role="menuitem" onClick={() => { onCancelQueued(message.messageId); setMenuFor(null); }}>
-                          Cancel and remove queued send
+                        ((message.type === 'text' && message.deliveryState === 'QUEUED') ||
+                          (message.type === 'file' && (message.deliveryState === 'QUEUED' || message.deliveryState === 'SENT'))) ? (
+                        <button type="button" role="menuitem" onClick={() => { onCancelQueued(message.messageId, message.type === 'file'); setMenuFor(null); }}>
+                          {message.type === 'file' ? 'Stop sending file' : 'Cancel and remove queued send'}
                         </button>
                       ) : null}
                       <button type="button" role="menuitem" onClick={() => { onDelete?.(message.messageId, false); setMenuFor(null); }}>

@@ -444,6 +444,110 @@ fn a_transfer_cut_short_resumes_from_the_checkpoint_after_a_restart() {
 }
 
 #[test]
+fn stopping_an_active_file_is_durable_and_keeps_the_attachment_for_retry() {
+    use privcord_domain::limits::{FILE_CHUNK_BYTES, FILE_WINDOW_CHUNKS};
+    use privcord_ports::Storage;
+
+    let clock = FakeClock::at(1_700_000_000_000);
+    let (mut a, mut b) = (node("alice", &clock), node("bob", &clock));
+    befriend(&mut a, &mut b);
+    link(&mut [&mut a, &mut b], 0, 1);
+    let data = sample(FILE_CHUNK_BYTES * (FILE_WINDOW_CHUNKS + 2));
+    let id = a
+        .core
+        .send_file(
+            &b.uid,
+            "note.bin",
+            "application/octet-stream",
+            data.clone(),
+            None,
+        )
+        .unwrap();
+    for (_, offer) in a.transport.drain() {
+        b.core.frame_received(&a.uid, &offer);
+    }
+    for (_, have) in b.transport.drain() {
+        a.core.frame_received(&b.uid, &have);
+    }
+    for (_, chunk) in a.transport.drain() {
+        b.core.frame_received(&a.uid, &chunk);
+    }
+    let acknowledgements = b.transport.drain();
+    assert!(!acknowledgements.is_empty());
+    assert!(file_of(&b, &id).is_none());
+
+    a.storage.fail_next_applies(1);
+    assert!(a.core.chat_tool("stop_file_send", id.as_str(), "").is_err());
+    assert_eq!(state_of(&a, &id), DeliveryState::Sent);
+    assert_eq!(a.storage.outbox().unwrap().len(), 1);
+    assert_eq!(
+        a.core.chat_tool("stop_file_send", id.as_str(), "").unwrap(),
+        "true"
+    );
+    for (_, ack) in acknowledgements {
+        a.core.frame_received(&b.uid, &ack);
+    }
+    assert!(a.transport.drain().is_empty());
+    assert!(a.storage.outbox().unwrap().is_empty());
+    assert_eq!(state_of(&a, &id), DeliveryState::Failed);
+
+    let mut a = start("alice-restarted", a.storage, a.secure, clock, false);
+    link(&mut [&mut a, &mut b], 0, 1);
+    assert!(file_of(&b, &id).is_none());
+    assert_eq!(file_of(&a, &id).unwrap().bytes, data);
+    assert_eq!(
+        a.core.chat_tool("stop_file_send", id.as_str(), "").unwrap(),
+        "false"
+    );
+    a.core.retry_message(&id).unwrap();
+    pump(&mut [&mut a, &mut b]);
+    assert_eq!(file_of(&b, &id).unwrap().bytes, data);
+    assert_eq!(state_of(&a, &id), DeliveryState::Delivered);
+}
+
+#[test]
+fn stopping_a_paused_group_file_preserves_the_receipt_already_received() {
+    use privcord_ports::Storage;
+
+    let clock = FakeClock::at(1_700_000_000_000);
+    let (mut a, mut b, mut c) = (
+        node("alice", &clock),
+        node("bob", &clock),
+        node("carol", &clock),
+    );
+    befriend(&mut a, &mut b);
+    befriend(&mut a, &mut c);
+    let group = a
+        .core
+        .create_group("Trip", &[b.uid.clone(), c.uid.clone()])
+        .unwrap();
+    link(&mut [&mut a, &mut b, &mut c], 0, 1);
+    let data = sample(20_000);
+    let id = a
+        .core
+        .send_group_file(&group, "map.png", "image/png", data.clone(), None)
+        .unwrap();
+    pump(&mut [&mut a, &mut b, &mut c]);
+    assert_eq!(a.core.message_receipts(&id).len(), 1);
+    assert_eq!(a.storage.outbox().unwrap()[0].recipient, c.uid);
+    a.core.chat_tool("pause", id.as_str(), "").unwrap();
+    assert_eq!(
+        a.core.chat_tool("stop_file_send", id.as_str(), "").unwrap(),
+        "true"
+    );
+    assert_eq!(a.core.message_receipts(&id).len(), 1);
+    assert!(a.storage.outbox().unwrap().is_empty());
+
+    let mut a = start("alice-restarted", a.storage, a.secure, clock, false);
+    link(&mut [&mut a, &mut b, &mut c], 0, 2);
+    assert!(file_of(&c, &id).is_none());
+    assert_eq!(file_of(&b, &id).unwrap().bytes, data);
+    a.core.retry_message(&id).unwrap();
+    pump(&mut [&mut a, &mut b, &mut c]);
+    assert_eq!(file_of(&c, &id).unwrap().bytes, data);
+}
+
+#[test]
 fn a_file_stops_sending_after_expiry_even_if_cleanup_cannot_be_saved() {
     use privcord_domain::limits::{FILE_CHUNK_BYTES, FILE_WINDOW_CHUNKS};
     use privcord_ports::Storage;

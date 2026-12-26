@@ -1,4 +1,12 @@
 {
+  "stop-file-send": [
+    {
+      "title": "Stop sending a file",
+      "areas": ["android", "windows", "linux"],
+      "changed": "An outgoing file can be stopped from its message menu while queued or sending. The attachment stays available if you want to retry.",
+      "why": "You can stop a transfer without deleting your copy of the file."
+    }
+  ],
   "queued-file-expiry": [
     {
       "title": "Queued files stop retrying after seven days",

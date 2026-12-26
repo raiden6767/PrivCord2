@@ -520,8 +520,8 @@ fun ChatScreen(
                 onRetry = onRetry,
                 onReply = { replyingTo = it },
                 onDelete = onDeleteMessage,
-                onCancelQueued = if (queueChatTool != null && !isSelf && channel == null) { id ->
-                    queueChatTool("cancel_queued_send", id, "") { result ->
+                onCancelQueued = if (queueChatTool != null && !isSelf && channel == null) { id, file ->
+                    queueChatTool(if (file) "stop_file_send" else "cancel_queued_send", id, "") { result ->
                         val message = when {
                             result.isFailure -> "Could not cancel the send. Try again."
                             result.getOrNull() != "true" -> "That send can no longer be cancelled."
@@ -609,7 +609,7 @@ private fun MessageList(
     onRetry: (String) -> Unit,
     onReply: (ChatMessage) -> Unit,
     onDelete: (String, Boolean) -> Unit,
-    onCancelQueued: ((String) -> Unit)?,
+    onCancelQueued: ((String, Boolean) -> Unit)?,
     onDetails: (ChatMessage) -> Unit = {},
     onReact: (String, String) -> Unit,
     loadFile: suspend (String) -> Pair<FileMeta, ByteArray>?,
@@ -824,7 +824,7 @@ private fun MessageBubble(
     onRetry: (String) -> Unit,
     onReply: (ChatMessage) -> Unit,
     onDelete: (String, Boolean) -> Unit,
-    onCancelQueued: ((String) -> Unit)?,
+    onCancelQueued: ((String, Boolean) -> Unit)?,
     onDetails: (ChatMessage) -> Unit = {},
     onReact: (String, String) -> Unit,
     selfUid: String,
@@ -1091,10 +1091,12 @@ private fun MessageBubble(
                     onClick = { menuOpen = false; onDetails(message) },
                 )
                 if (onCancelQueued != null && own && !message.deleted &&
-                    message.type == MessageType.TEXT && message.deliveryState == DeliveryState.QUEUED
+                    ((message.type == MessageType.TEXT && message.deliveryState == DeliveryState.QUEUED) ||
+                        (message.type == MessageType.FILE &&
+                            (message.deliveryState == DeliveryState.QUEUED || message.deliveryState == DeliveryState.SENT)))
                 ) DropdownMenuItem(
-                    text = { Text("Cancel and remove queued send") },
-                    onClick = { menuOpen = false; onCancelQueued(message.messageId) },
+                    text = { Text(if (message.type == MessageType.FILE) "Stop sending file" else "Cancel and remove queued send") },
+                    onClick = { menuOpen = false; onCancelQueued(message.messageId, message.type == MessageType.FILE) },
                 )
                 if (!message.deleted) DropdownMenuItem(
                     text = { Text("Delete for me") },
