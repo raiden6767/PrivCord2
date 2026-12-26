@@ -147,6 +147,14 @@ private fun RootScreen(viewModel: AppViewModel) {
     var nukeOpen by rememberSaveable { mutableStateOf(false) }
     var panic by remember { mutableStateOf(false) }
     var channelsOpen by rememberSaveable { mutableStateOf(false) }
+    var bitChatOpen by remember { mutableStateOf(false) }
+    val canOpenBitChat = {
+        !viewModel.locked.value && !nukeOpen && viewModel.settings.value.network.allowsPublicBitChat
+    }
+    val bitChatAvailable = !locked && !nukeOpen && settings.network.allowsPublicBitChat
+    LaunchedEffect(bitChatAvailable) {
+        if (!bitChatAvailable) bitChatOpen = false
+    }
     var friendDialog by rememberSaveable { mutableStateOf<String?>(null) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -555,7 +563,15 @@ private fun RootScreen(viewModel: AppViewModel) {
                     onLeave = { id -> viewModel.leaveChannel(id); if (route == "chat:$id") route = HOME },
                     onOpen = { id -> route = "chat:$id" },
                     onDismiss = { channelsOpen = false },
+                    onOpenBitChat = if (bitChatAvailable) ({
+                        channelsOpen = false
+                        bitChatOpen = true
+                    }) else null,
                 )
+            }
+
+            if (bitChatOpen && bitChatAvailable) {
+                com.duochat.app.ui.BitChatDialog(allowed = canOpenBitChat, onDismiss = { bitChatOpen = false })
             }
 
             friendDialog?.let { uid ->

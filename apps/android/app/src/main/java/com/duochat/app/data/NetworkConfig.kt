@@ -40,6 +40,9 @@ data class NetworkConfig(
      */
     val torMode: Boolean = false,
 ) {
+    val allowsPublicBitChat: Boolean
+        get() = bluetooth && transportMode.allowsPassiveBluetooth && !torMode
+
     fun toJson(): String {
         if (transportMode == TransportMode.PRIVATE_NETWORK) {
             return unprovisionedPrivateNetwork()

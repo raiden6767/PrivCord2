@@ -8,6 +8,17 @@ import org.junit.Test
 
 class NetworkConfigTest {
     @Test
+    fun publicBitChatFollowsBluetoothAndRestrictiveTransportSettings() {
+        val config = NetworkConfig()
+        val allowed = setOf(TransportMode.AUTOMATIC, TransportMode.OFFLINE_ONLY, TransportMode.BLUETOOTH_ONLY)
+        TransportMode.entries.forEach { mode ->
+            assertEquals(mode in allowed, config.copy(transportMode = mode).allowsPublicBitChat)
+        }
+        assertEquals(false, config.copy(bluetooth = false).allowsPublicBitChat)
+        assertEquals(false, config.copy(torMode = true).allowsPublicBitChat)
+    }
+
+    @Test
     fun `tor mode survives a round trip, always relays messages, and is not written when off`() {
         val on = NetworkConfig(torMode = true, storeForward = false)
         val back = NetworkConfig.fromJson(on.toJson())

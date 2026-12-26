@@ -1,4 +1,12 @@
 {
+  "bitchat-nearby-android": [
+    {
+      "title": "Try Nearby BitChat on Android",
+      "areas": ["android"],
+      "changed": "Public channels includes an experimental Nearby BitChat room you can opt into over Bluetooth.",
+      "why": "Nearby public chat has its own identity and closes when you leave the room."
+    }
+  ],
   "bitchat-compressed-receive": [
     {
       "title": "Support compressed BitChat public packets",

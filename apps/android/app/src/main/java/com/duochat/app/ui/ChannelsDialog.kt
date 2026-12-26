@@ -38,6 +38,7 @@ fun ChannelsDialog(
     onLeave: (String) -> Unit,
     onOpen: (String) -> Unit,
     onDismiss: () -> Unit,
+    onOpenBitChat: (() -> Unit)? = null,
 ) {
     var name by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
@@ -62,6 +63,7 @@ fun ChannelsDialog(
                     "A channel is an open room. Anyone who types the same name joins the same room, and anyone who knows the name can read it. Messages show your name and a short ID. For a private room use a private chat or a group.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                onOpenBitChat?.let { open -> TextButton(onClick = open) { Text("Nearby BitChat") } }
                 Spacer(Modifier.height(10.dp))
                 DuoTextField(
                     value = name, onValueChange = { name = it.take(40); error = null },
