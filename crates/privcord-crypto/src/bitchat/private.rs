@@ -212,6 +212,8 @@ impl std::fmt::Debug for PrivateText {
 
 const PRIVATE_TEXT: u8 = 0x01;
 const DELIVERED: u8 = 0x03;
+const PEER_STATE: u8 = 0x21;
+const PEER_STATE_VERSION: u8 = 1;
 
 impl PrivateText {
     fn encode(&self) -> Option<Vec<u8>> {
@@ -252,11 +254,64 @@ impl PrivateText {
     }
 }
 
+/// Capabilities and signing key advertised inside an authenticated Noise session.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PrivatePeerState {
+    pub capabilities: u64,
+    pub signing_key: [u8; 32],
+}
+
+impl PrivatePeerState {
+    fn encode(&self) -> Vec<u8> {
+        let capabilities = self.capabilities.to_le_bytes();
+        let len = capabilities
+            .iter()
+            .rposition(|byte| *byte != 0)
+            .map_or(1, |last| last + 1);
+        let mut bytes = vec![PEER_STATE, PEER_STATE_VERSION, 1, len as u8];
+        bytes.extend(capabilities.into_iter().take(len));
+        bytes.extend([2, 32]);
+        bytes.extend(self.signing_key);
+        bytes
+    }
+
+    fn decode(mut payload: &[u8]) -> Option<Self> {
+        if take(&mut payload)? != &[PEER_STATE_VERSION] {
+            return None;
+        }
+        let mut capabilities = None;
+        let mut signing_key = None;
+        while !payload.is_empty() {
+            let &[tag, len] = take(&mut payload)?;
+            let (value, rest) = payload.split_at_checked(usize::from(len))?;
+            payload = rest;
+            match tag {
+                1 if capabilities.is_none() && (1..=8).contains(&len) => {
+                    if len > 1 && value.last() == Some(&0) {
+                        return None;
+                    }
+                    let mut decoded = [0; 8];
+                    decoded.get_mut(..usize::from(len))?.copy_from_slice(value);
+                    capabilities = Some(u64::from_le_bytes(decoded));
+                }
+                2 if signing_key.is_none() => signing_key = Some(value.try_into().ok()?),
+                1 | 2 => return None,
+                _ => {}
+            }
+        }
+        Some(Self {
+            capabilities: capabilities?,
+            signing_key: signing_key?,
+        })
+    }
+}
+
 /// An authenticated BitChat application payload supported by this session.
 #[derive(Debug, PartialEq, Eq)]
 pub enum PrivatePayload {
     Text(PrivateText),
     Delivered(String),
+    PeerState(PrivatePeerState),
 }
 
 /// A peer-authenticated Noise session with bounded, out-of-order receive.
@@ -291,6 +346,10 @@ impl PrivateTransport {
         self.seal(&plaintext)
     }
 
+    pub fn seal_peer_state(&mut self, state: &PrivatePeerState) -> Option<Vec<u8>> {
+        self.seal(&state.encode())
+    }
+
     pub fn open_payload(&mut self, packet: &[u8]) -> Option<PrivatePayload> {
         let plaintext = self.open(packet)?;
         match plaintext.split_first()? {
@@ -298,6 +357,7 @@ impl PrivateTransport {
             (&DELIVERED, id) if (1..=usize::from(u8::MAX)).contains(&id.len()) => Some(
                 PrivatePayload::Delivered(std::str::from_utf8(id).ok()?.into()),
             ),
+            (&PEER_STATE, state) => PrivatePeerState::decode(state).map(PrivatePayload::PeerState),
             _ => None,
         }
     }
@@ -442,6 +502,31 @@ mod tests {
         assert!(a.open_payload(&receipt).is_none());
         assert!(a.seal_delivered("").is_none());
         assert!(a.seal_delivered(&"x".repeat(256)).is_none());
+    }
+
+    #[test]
+    fn peer_state_keeps_capabilities_canonical_and_binds_the_signing_key() {
+        let state = PrivatePeerState {
+            capabilities: 0x100,
+            signing_key: [11; 32],
+        };
+        let mut expected = vec![0x21, 1, 1, 2, 0, 1, 2, 32];
+        expected.extend([11; 32]);
+        assert_eq!(state.encode(), expected);
+
+        let (mut a, mut b) = sessions();
+        let wire = a.seal_peer_state(&state).unwrap();
+        assert_eq!(
+            b.open_payload(&wire),
+            Some(PrivatePayload::PeerState(state))
+        );
+
+        expected.extend([3, 1, 0]);
+        assert!(PrivatePeerState::decode(&expected[1..]).is_some());
+        expected.extend([1, 1, 0]);
+        assert!(PrivatePeerState::decode(&expected[1..]).is_none());
+        expected[5] = 0;
+        assert!(PrivatePeerState::decode(&expected[1..expected.len() - 6]).is_none());
     }
 
     #[test]

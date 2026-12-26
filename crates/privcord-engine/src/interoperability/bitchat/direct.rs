@@ -3,9 +3,9 @@ use privcord_crypto::{
     bitchat::{
         private::{
             decode_packet, encode_packet, private_peer_id, PrivateHandshake, PrivatePacketKind,
-            PrivatePayload, PrivateText, PrivateTransport,
+            PrivatePayload, PrivatePeerState, PrivateText, PrivateTransport,
         },
-        PublicReceiver,
+        PublicReceiver, PublicSender,
     },
     kdf::sha256_hex,
     rng::{random_array, OsEntropy},
@@ -31,6 +31,7 @@ struct Session {
     link_id: u64,
     pending: Option<PrivateHandshake>,
     ready: Option<PrivateTransport>,
+    peer_state: Option<PrivatePeerState>,
     queued: Option<PrivateText>,
     awaiting_ack: VecDeque<String>,
 }
@@ -38,15 +39,23 @@ struct Session {
 pub(super) struct DirectSessions {
     secret: Zeroizing<[u8; 32]>,
     local: Peer,
+    local_state: PrivatePeerState,
     peers: BTreeMap<Peer, Session>,
     seen: SeenSet,
 }
 
 impl DirectSessions {
-    pub(super) fn new(secret: Zeroizing<[u8; 32]>, local: Peer) -> Option<Self> {
+    pub(super) fn new(secret: Zeroizing<[u8; 32]>, sender: &PublicSender) -> Option<Self> {
+        let local = sender.id();
+        let signing_key = sender.signing_public_key()?;
         (private_peer_id(&secret)? == local).then(|| Self {
             secret,
             local,
+            // Private text and delivery receipts do not have capability bits.
+            local_state: PrivatePeerState {
+                capabilities: 0,
+                signing_key,
+            },
             peers: BTreeMap::new(),
             seen: SeenSet::new(4096),
         })
@@ -76,6 +85,7 @@ impl DirectSessions {
                 .is_some_and(PrivateTransport::is_expired)
             {
                 session.ready = None;
+                session.peer_state = None;
             }
             session.ready.is_some() || session.pending.is_some()
         });
@@ -197,7 +207,18 @@ impl DirectSessions {
                 send_packet(radio, kind, self.local, peer, now, &reply).ok()?;
             }
             let ready = session.ready.insert(ready);
+            session.peer_state = None;
             session.awaiting_ack.clear();
+            if let Some(state) = ready.seal_peer_state(&self.local_state) {
+                let _ = send_packet(
+                    radio,
+                    PrivatePacketKind::Transport,
+                    self.local,
+                    peer,
+                    now,
+                    &state,
+                );
+            }
             if let Some(text) = queued {
                 let cipher = ready.seal_text(&text)?;
                 send_packet(
@@ -225,6 +246,21 @@ impl DirectSessions {
                 {
                     session.awaiting_ack.remove(index);
                     radio.delivery_confirmed(peer, id);
+                }
+                return None;
+            }
+            PrivatePayload::PeerState(state) => {
+                if state.signing_key != known.signing_public_key()
+                    || session
+                        .peer_state
+                        .as_ref()
+                        .is_some_and(|prior| *prior != state)
+                {
+                    session.ready = None;
+                    session.peer_state = None;
+                    session.awaiting_ack.clear();
+                } else {
+                    session.peer_state = Some(state);
                 }
                 return None;
             }

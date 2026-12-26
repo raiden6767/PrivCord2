@@ -46,6 +46,10 @@ impl PublicPeer {
     pub fn id(&self) -> [u8; 8] {
         peer_id(&self.noise_key)
     }
+
+    pub fn signing_public_key(&self) -> [u8; 32] {
+        self.signing_key
+    }
 }
 
 fn peer_id(noise_key: &[u8; 32]) -> [u8; 8] {
@@ -592,6 +596,10 @@ impl PublicSender {
 
     pub fn id(&self) -> [u8; 8] {
         peer_id(&self.noise_public_key)
+    }
+
+    pub fn signing_public_key(&self) -> Option<[u8; 32]> {
+        self.signer.public_key().as_ref().try_into().ok()
     }
 
     pub fn announce(&self, now_ms: u64) -> Option<Vec<u8>> {

@@ -85,8 +85,7 @@ impl BitChatAdapter {
         secret: Zeroizing<[u8; 32]>,
     ) -> Result<Self, AdapterError> {
         self.direct = Some(
-            direct::DirectSessions::new(secret, self.sender.id())
-                .ok_or(AdapterError::Unavailable)?,
+            direct::DirectSessions::new(secret, &self.sender).ok_or(AdapterError::Unavailable)?,
         );
         Ok(self)
     }
