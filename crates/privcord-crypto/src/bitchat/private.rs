@@ -7,7 +7,8 @@ use std::{
 };
 
 use super::{
-    peer_id, take, Packet, PublicPeer, BROADCAST, MAX_PAYLOAD, NOISE_HANDSHAKE, NOISE_TRANSPORT,
+    peer_id, take, Packet, PublicPeer, PublicReceiver, BROADCAST, MAX_PAYLOAD, NOISE_HANDSHAKE,
+    NOISE_TRANSPORT,
 };
 use snow::{Builder, HandshakeState, StatelessTransportState};
 
@@ -73,23 +74,29 @@ pub fn encode_packet(
     )
 }
 
-/// Parses a packet addressed to this device. The sender remains a claim until
-/// a handshake or the established receive cipher authenticates the payload.
-pub fn decode_packet(
-    wire: &[u8],
+/// Parses a directed frame from a known peer. When the sender supplies
+/// an outer signature, it must verify against the pinned signing key.
+/// Noise authentication is still required before accepting its contents.
+pub fn decode_packet<'wire, 'peers>(
+    wire: &'wire [u8],
     local: [u8; 8],
     now: u64,
-) -> Option<(PrivatePacketKind, [u8; 8], Cow<'_, [u8]>)> {
+    peers: &'peers PublicReceiver,
+) -> Option<(PrivatePacketKind, &'peers PublicPeer, Cow<'wire, [u8]>)> {
     let kind = match *wire.get(1)? {
         NOISE_HANDSHAKE => PrivatePacketKind::Handshake,
         NOISE_TRANSPORT => PrivatePacketKind::Transport,
         _ => return None,
     };
-    let (packet, _) = Packet::decode_wire(wire, now)?;
+    let (packet, signature) = Packet::decode_wire(wire, now)?;
     if packet.recipient != Some(local) || packet.sender == local {
         return None;
     }
-    Some((kind, packet.sender, packet.payload()?))
+    let peer = peers.peers().find(|peer| peer.id() == packet.sender)?;
+    if let Some(signature) = signature {
+        packet.verify(&peer.signing_key, signature)?;
+    }
+    Some((kind, peer, packet.payload()?))
 }
 
 /// A pending handshake. The expected static key comes from a verified BitChat announcement.
@@ -389,6 +396,46 @@ mod tests {
         assert!(b.open_text(&wire).is_none());
         let duplicate = a.seal(b"\x01\x00\x01x\x00\x01y\x01\x01z").unwrap();
         assert!(b.open_text(&duplicate).is_none());
+    }
+
+    #[test]
+    fn direct_frames_accept_optional_pinned_signatures_and_reject_forged_ones() {
+        use ring::signature::Ed25519KeyPair;
+
+        let alice = PublicSender::from_secrets("Alice".into(), &ALICE, &[11; 32]).unwrap();
+        let bob = private_peer_id(&BOB).unwrap();
+        let mut peers = PublicReceiver::default();
+        peers.receive(&alice.announce(NOW).unwrap(), NOW).unwrap();
+        for (kind, packet_kind) in [
+            (NOISE_HANDSHAKE, PrivatePacketKind::Handshake),
+            (NOISE_TRANSPORT, PrivatePacketKind::Transport),
+        ] {
+            let packet = Packet {
+                version: 1,
+                kind,
+                timestamp: NOW,
+                sender: alice.id(),
+                recipient: Some(bob),
+                wire_payload: &[4; 32],
+                compressed: false,
+            };
+            let signer = Ed25519KeyPair::from_seed_unchecked(&[11; 32]).unwrap();
+            let signature = signer.sign(&packet.encode(0, None));
+            for wire in [
+                packet.encode(7, None),
+                packet.encode(7, Some(signature.as_ref())),
+            ] {
+                let (decoded, peer, payload) = decode_packet(&wire, bob, NOW, &peers).unwrap();
+                assert_eq!(decoded, packet_kind);
+                assert_eq!(peer.id(), alice.id());
+                assert_eq!(&*payload, &[4; 32]);
+                assert!(
+                    decode_packet(&wire, private_peer_id(&OTHER).unwrap(), NOW, &peers).is_none()
+                );
+            }
+            let forged = packet.encode(7, Some(&[0; 64]));
+            assert!(decode_packet(&forged, bob, NOW, &peers).is_none());
+        }
     }
 
     #[test]

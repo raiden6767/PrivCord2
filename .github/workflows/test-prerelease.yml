@@ -76,6 +76,16 @@ jobs:
           mkdir release
           cp android/app-arm64-v8a-release.apk release/PrivCord2-Android-arm64-v8a.apk
           cp android/app-armeabi-v7a-release.apk release/PrivCord2-Android-armeabi-v7a.apk
+          apksigner="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          signer=""
+          for apk in release/PrivCord2-Android-*.apk; do
+            report="$("$apksigner" verify --print-certs "$apk")"
+            fingerprint="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<< "$report")"
+            [[ "$fingerprint" =~ ^[0-9a-f]{64}$ ]]
+            [[ -z "$signer" || "$signer" == "$fingerprint" ]]
+            signer="$fingerprint"
+            printf '%s  %s\n' "$fingerprint" "${apk##*/}" >> release/ANDROID_SIGNING.txt
+          done
           cp windows/*-setup.exe release/PrivCord2-Windows-x64-unsigned.exe
           linux_note="Linux desktop packages are building."
           server_note="Self-hosting server binaries are building."
@@ -103,11 +113,11 @@ jobs:
           cat > release-notes.md <<NOTES
           Test packages from $source.
 
-          - Android APKs for ARM64 and ARMv7 use the repository test certificate.
+          - Android APK signatures were verified. See ANDROID_SIGNING.txt for each APK's certificate fingerprint.
           - The Windows x64 installer is unsigned.
           - $linux_note
           - $server_note
-          - The experimental Android room is under **Public channels → Nearby BitChat**. Official-client testing on physical phones is still pending.
+          - On Android, open **New chat → Nearby BitChat**, join, and choose **Private messages** to select a peer. Official-client testing on physical phones is still pending.
 
           [Source CI](https://github.com/$GITHUB_REPOSITORY/actions/runs/$CI_RUN) · [Android](https://github.com/$GITHUB_REPOSITORY/actions/runs/$ANDROID_RUN)
           NOTES

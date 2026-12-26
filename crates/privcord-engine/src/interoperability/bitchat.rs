@@ -3,7 +3,9 @@
 mod direct;
 
 use super::{Adapter, AdapterError, AdapterState};
-use privcord_crypto::bitchat::{PublicEvent, PublicReceiver, PublicSender};
+use privcord_crypto::bitchat::{
+    private::is_private_packet, PublicEvent, PublicReceiver, PublicSender,
+};
 use privcord_domain::{
     interoperability::{
         Capability, Content, Destination, Encryption, InteroperableMessage, Protocol,
@@ -26,6 +28,10 @@ pub trait PublicTransport: Send {
     fn stop(&mut self);
     fn online(&self) -> bool;
     fn broadcast(&mut self, wire: &[u8]) -> Result<(), AdapterError>;
+    /// A fresh ID for each connection to a peer. An inactive route has no ID.
+    fn peer_link(&self, _peer: [u8; 8]) -> Option<u64> {
+        None
+    }
     /// Queue a directed packet on the selected peer link. Hosts without
     /// peer routing leave this unavailable.
     fn unicast(&mut self, _peer: [u8; 8], _wire: &[u8]) -> Result<(), AdapterError> {
@@ -240,6 +246,9 @@ impl Adapter for BitChatAdapter {
         let now = self.now()?;
         // A failed broadcast should not prevent reading packets already delivered by the radio.
         let _ = self.announce_if_due(now);
+        if let Some(direct) = &mut self.direct {
+            direct.reap(self.transport.as_ref());
+        }
         let mut messages = Vec::new();
         for _ in 0..MAX_POLL_PACKETS {
             let Some(wire) = (match self.transport.try_receive() {
@@ -249,10 +258,12 @@ impl Adapter for BitChatAdapter {
             }) else {
                 break;
             };
-            if let Some(message) = self.direct.as_mut().and_then(|direct| {
-                direct.receive(self.transport.as_mut(), &self.receiver, &wire, now)
-            }) {
-                messages.push(message);
+            if is_private_packet(&wire) {
+                if let Some(message) = self.direct.as_mut().and_then(|direct| {
+                    direct.receive(self.transport.as_mut(), &self.receiver, &wire, now)
+                }) {
+                    messages.push(message);
+                }
                 continue;
             }
             let Some(PublicEvent::Text {

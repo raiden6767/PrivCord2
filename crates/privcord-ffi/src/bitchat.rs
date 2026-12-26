@@ -100,6 +100,10 @@ impl PublicTransport for PacketTransport {
         Ok(())
     }
 
+    fn peer_link(&self, peer: [u8; 8]) -> Option<u64> {
+        self.0.lock().ok()?.peer_routes.get(&peer).copied()
+    }
+
     fn unicast(&mut self, peer: [u8; 8], wire: &[u8]) -> Result<(), AdapterError> {
         let mut packets = self.0.lock().map_err(|_| AdapterError::Unavailable)?;
         let link_id = *packets

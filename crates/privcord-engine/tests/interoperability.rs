@@ -200,6 +200,10 @@ impl PublicTransport for Radio {
         Ok(())
     }
 
+    fn peer_link(&self, peer: [u8; 8]) -> Option<u64> {
+        (self.online && self.remote_peer == Some(peer)).then_some(1)
+    }
+
     fn unicast(&mut self, peer: [u8; 8], wire: &[u8]) -> Result<(), AdapterError> {
         if !self.online || self.remote_peer != Some(peer) {
             return Err(AdapterError::Unavailable);

@@ -169,12 +169,14 @@ fn private_sessions_exchange_messages_on_the_selected_ble_link() {
     let b = BitChatSession::open_with_private("Bob".into(), Arc::new(Keys(2))).unwrap();
     let c = BitChatSession::open_with_private("Carol".into(), Arc::new(Keys(3))).unwrap();
 
+    let mut announcements = Vec::new();
     for (sender, receiver, link) in [(&a, &b, 201), (&b, &a, 101), (&c, &a, 102)] {
         sender.set_enabled(true).unwrap();
         receiver.set_enabled(true).unwrap();
         assert!(sender.poll_nearby_messages().unwrap().is_empty());
         for packet in sender.drain_packets() {
-            assert!(receiver.push_ble_chunk(link, packet));
+            assert!(receiver.push_ble_chunk(link, packet.clone()));
+            announcements.push(packet);
         }
     }
     assert!(c.list_peers().unwrap().is_empty());
@@ -228,8 +230,21 @@ fn private_sessions_exchange_messages_on_the_selected_ble_link() {
     assert!(a.drain_directed_packets().is_empty());
     assert!(a.list_peers().unwrap().is_empty());
     assert_eq!(
-        a.send_private_text(bob, "Still offline".into()),
+        a.send_private_text(bob.clone(), "Still offline".into()),
         Err(FfiError::Busy)
     );
     assert!(a.drain_packets().is_empty());
+
+    b.close_ble_link(201);
+    assert!(b.push_ble_chunk(202, announcements.remove(0)));
+    assert!(a.push_ble_chunk(103, announcements.remove(0)));
+    assert!(b.poll_nearby_messages().unwrap().is_empty());
+    assert!(a.poll_nearby_messages().unwrap().is_empty());
+    a.send_private_text(bob, "Hello again".into()).unwrap();
+    assert!(pump(&a, &b, 103, 202).is_empty());
+    assert!(pump(&b, &a, 202, 103).is_empty());
+    let received = pump(&a, &b, 103, 202);
+    assert_eq!(received.len(), 1);
+    assert!(received[0].is_private);
+    assert_eq!(received[0].text, "Hello again");
 }

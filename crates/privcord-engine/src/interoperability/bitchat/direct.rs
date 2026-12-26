@@ -27,6 +27,7 @@ type Peer = [u8; 8];
 
 #[derive(Default)]
 struct Session {
+    link_id: u64,
     pending: Option<PrivateHandshake>,
     ready: Option<PrivateTransport>,
     queued: Option<PrivateText>,
@@ -54,8 +55,11 @@ impl DirectSessions {
         self.seen = SeenSet::new(4096);
     }
 
-    fn reap(&mut self) {
-        self.peers.retain(|_, session| {
+    pub(super) fn reap(&mut self, radio: &dyn PublicTransport) {
+        self.peers.retain(|peer, session| {
+            if radio.peer_link(*peer) != Some(session.link_id) {
+                return false;
+            }
             if session
                 .pending
                 .as_ref()
@@ -90,11 +94,15 @@ impl DirectSessions {
             .peers()
             .find(|entry| entry.id() == peer)
             .ok_or(AdapterError::Unavailable)?;
-        self.reap();
+        self.reap(radio);
+        let link_id = radio.peer_link(peer).ok_or(AdapterError::Unavailable)?;
         if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&peer) {
             return Err(AdapterError::Unavailable);
         }
-        let session = self.peers.entry(peer).or_default();
+        let session = self.peers.entry(peer).or_insert_with(|| Session {
+            link_id,
+            ..Session::default()
+        });
         if session.queued.is_some() {
             return Err(AdapterError::Unavailable);
         }
@@ -148,14 +156,18 @@ impl DirectSessions {
         wire: &[u8],
         now: u64,
     ) -> Option<InteroperableMessage> {
-        let (kind, peer, payload) = decode_packet(wire, self.local, now)?;
-        let known = public.peers().find(|entry| entry.id() == peer)?;
-        self.reap();
+        let (kind, known, payload) = decode_packet(wire, self.local, now, public)?;
+        let peer = known.id();
+        self.reap(radio);
+        let link_id = radio.peer_link(peer)?;
         if kind == PrivatePacketKind::Handshake && payload.len() == 32 {
             if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&peer) {
                 return None;
             }
-            let session = self.peers.entry(peer).or_default();
+            let session = self.peers.entry(peer).or_insert_with(|| Session {
+                link_id,
+                ..Session::default()
+            });
             if session
                 .pending
                 .as_ref()

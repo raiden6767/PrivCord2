@@ -218,7 +218,7 @@ impl<'a> Packet<'a> {
         }
         let &[flags] = take(&mut input)?;
         let signed = flags & HAS_SIGNATURE != 0;
-        if signed != matches!(kind, ANNOUNCE | TEXT)
+        if (!directed && signed != matches!(kind, ANNOUNCE | TEXT))
             || flags & !(HAS_RECIPIENT | HAS_SIGNATURE | IS_COMPRESSED) != 0
         {
             return None;
