@@ -1,11 +1,14 @@
 //! BitChat Noise XX handshakes and encrypted transport bound to signed peer announcements.
 
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     time::{Duration, Instant},
 };
 
-use super::{take, PublicPeer, MAX_PAYLOAD};
+use super::{
+    peer_id, take, Packet, PublicPeer, BROADCAST, MAX_PAYLOAD, NOISE_HANDSHAKE, NOISE_TRANSPORT,
+};
 use snow::{Builder, HandshakeState, StatelessTransportState};
 
 const PROTOCOL: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
@@ -16,6 +19,78 @@ const REPLAY_WINDOW: u32 = 1_024;
 const NONCE_BYTES: usize = 4;
 const TAG_BYTES: usize = 16;
 const MAX_PRIVATE_PLAINTEXT: usize = MAX_PAYLOAD - NONCE_BYTES - TAG_BYTES;
+
+/// BitChat packet types containing Noise handshakes or encrypted transport data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivatePacketKind {
+    Handshake,
+    Transport,
+}
+
+pub fn private_peer_id(secret: &[u8; 32]) -> Option<[u8; 8]> {
+    if secret == &[0; 32] {
+        return None;
+    }
+    let secret = x25519_dalek::StaticSecret::from(*secret);
+    Some(peer_id(&x25519_dalek::PublicKey::from(&secret).to_bytes()))
+}
+
+/// Identifies directed Noise frames before codec validation.
+pub fn is_private_packet(wire: &[u8]) -> bool {
+    matches!(wire.get(1), Some(&NOISE_HANDSHAKE | &NOISE_TRANSPORT))
+}
+
+/// Encodes the directed BitChat header. The payload is already a Noise value.
+pub fn encode_packet(
+    kind: PrivatePacketKind,
+    sender: [u8; 8],
+    recipient: [u8; 8],
+    timestamp: u64,
+    payload: &[u8],
+) -> Option<Vec<u8>> {
+    if sender == recipient
+        || recipient == BROADCAST
+        || payload.is_empty()
+        || payload.len() > MAX_PAYLOAD
+    {
+        return None;
+    }
+    let kind = match kind {
+        PrivatePacketKind::Handshake => NOISE_HANDSHAKE,
+        PrivatePacketKind::Transport => NOISE_TRANSPORT,
+    };
+    Some(
+        Packet {
+            version: 1,
+            kind,
+            timestamp,
+            sender,
+            recipient: Some(recipient),
+            wire_payload: payload,
+            compressed: false,
+        }
+        .encode(7, None),
+    )
+}
+
+/// Parses a packet addressed to this device. The sender remains a claim until
+/// a handshake or the established receive cipher authenticates the payload.
+pub fn decode_packet(
+    wire: &[u8],
+    local: [u8; 8],
+    now: u64,
+) -> Option<(PrivatePacketKind, [u8; 8], Cow<'_, [u8]>)> {
+    let kind = match *wire.get(1)? {
+        NOISE_HANDSHAKE => PrivatePacketKind::Handshake,
+        NOISE_TRANSPORT => PrivatePacketKind::Transport,
+        _ => return None,
+    };
+    let (packet, _) = Packet::decode_wire(wire, now)?;
+    if packet.recipient != Some(local) || packet.sender == local {
+        return None;
+    }
+    Some((kind, packet.sender, packet.payload()?))
+}
 
 /// A pending handshake. The expected static key comes from a verified BitChat announcement.
 pub struct PrivateHandshake {
@@ -67,6 +142,14 @@ impl PrivateHandshake {
         handshake.read(first, 32)?;
         let second = handshake.write(96)?;
         Some((handshake, second))
+    }
+
+    pub fn waiting_for_reply(&self) -> bool {
+        self.state.is_initiator()
+    }
+
+    pub fn is_expired(&self) -> bool {
+        Instant::now() >= self.deadline
     }
 
     /// Authenticates the peer and yields transport keys. The initiator returns
@@ -176,6 +259,10 @@ impl std::fmt::Debug for PrivateTransport {
 }
 
 impl PrivateTransport {
+    pub fn is_expired(&self) -> bool {
+        Instant::now() >= self.deadline || self.send_nonce >= MESSAGE_LIMIT
+    }
+
     pub fn seal_text(&mut self, text: &PrivateText) -> Option<Vec<u8>> {
         self.seal(&text.encode()?)
     }

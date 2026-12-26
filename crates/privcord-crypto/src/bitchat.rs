@@ -14,6 +14,8 @@ pub mod private;
 const ANNOUNCE: u8 = 1;
 const TEXT: u8 = 2;
 const FRAGMENT: u8 = 0x20;
+const NOISE_HANDSHAKE: u8 = 0x10;
+const NOISE_TRANSPORT: u8 = 0x11;
 const HAS_RECIPIENT: u8 = 1;
 const HAS_SIGNATURE: u8 = 2;
 const IS_COMPRESSED: u8 = 4;
@@ -94,7 +96,7 @@ fn frame_length(bytes: &[u8]) -> Option<usize> {
 }
 
 /// One BLE connection's ordered characteristic values. Complete frames still go
-/// through the signed public codec, which owns packet and identity validation.
+/// through the public or private codec for packet and identity validation.
 #[derive(Default)]
 pub struct BlePublicStream {
     pending: Vec<u8>,
@@ -159,7 +161,10 @@ impl BlePublicStream {
             let Some(frame) = bytes.get(..length) else {
                 break;
             };
-            if matches!(frame.get(1), Some(&ANNOUNCE | &TEXT | &FRAGMENT)) && !offer(frame.to_vec())
+            if matches!(
+                frame.get(1),
+                Some(&ANNOUNCE | &TEXT | &FRAGMENT | &NOISE_HANDSHAKE | &NOISE_TRANSPORT)
+            ) && !offer(frame.to_vec())
             {
                 return false;
             }
@@ -203,7 +208,8 @@ impl<'a> Packet<'a> {
             return None;
         }
         let &[version, kind, _ttl] = take(&mut input)?;
-        if !matches!(kind, ANNOUNCE | TEXT | FRAGMENT) {
+        let directed = matches!(kind, NOISE_HANDSHAKE | NOISE_TRANSPORT);
+        if !directed && !matches!(kind, ANNOUNCE | TEXT | FRAGMENT) {
             return None;
         }
         let timestamp = u64::from_be_bytes(*take(&mut input)?);
@@ -224,10 +230,12 @@ impl<'a> Packet<'a> {
         let sender = *take(&mut input)?;
         let recipient = if flags & HAS_RECIPIENT != 0 {
             let recipient = *take(&mut input)?;
-            if recipient != BROADCAST {
+            if directed == (recipient == BROADCAST) {
                 return None;
             }
             Some(recipient)
+        } else if directed {
+            return None;
         } else {
             None
         };

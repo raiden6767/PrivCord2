@@ -1,14 +1,18 @@
-//! Packet interface for an explicitly enabled BitChat public session.
+//! Packet interface for explicitly enabled BitChat sessions.
 
 use super::{FfiError, SystemClock};
 use privcord_crypto::bitchat::{
-    BlePublicStream, PublicSender, MAX_BLE_CHUNK_BYTES, MAX_PUBLIC_PACKET_BYTES,
+    private::is_private_packet, verify_announcement, BlePublicStream, PublicSender,
+    MAX_BLE_CHUNK_BYTES, MAX_PUBLIC_PACKET_BYTES,
 };
-use privcord_domain::interoperability::{Content, Destination, Encryption, Protocol};
+use privcord_domain::interoperability::{
+    Content, Destination, Encryption, InteroperableMessage, Protocol, ProtocolIdentity,
+};
 use privcord_engine::interoperability::{
-    bitchat::{BitChatAdapter, PublicTransport, PUBLIC_ROOM},
+    bitchat::{peer_identity, BitChatAdapter, PublicTransport, PUBLIC_ROOM},
     AdapterError, ProtocolManager,
 };
+use privcord_ports::Clock;
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
@@ -17,6 +21,7 @@ use zeroize::Zeroizing;
 
 const MAX_PACKETS: usize = 64;
 const MAX_BLE_LINKS: usize = 8;
+const MAX_PEER_ROUTES: usize = 32;
 /// Supplies an identity from the host's separate BitChat key store.
 #[uniffi::export(with_foreign)]
 pub trait BitChatKeyCallbacks: Send + Sync {
@@ -32,12 +37,34 @@ pub struct BitChatPublicMessage {
     pub sent_at_ms: u64,
 }
 
+#[derive(Debug, uniffi::Record)]
+pub struct BitChatNearbyMessage {
+    pub id: String,
+    pub sender: String,
+    pub text: String,
+    pub received_at_ms: u64,
+    pub is_private: bool,
+}
+
+#[derive(Debug, uniffi::Record)]
+pub struct BitChatDirectedPacket {
+    pub link_id: u64,
+    pub bytes: Vec<u8>,
+}
+
+struct InboundPacket {
+    wire: Vec<u8>,
+    link_id: Option<u64>,
+}
+
 #[derive(Default)]
 struct Packets {
     enabled: bool,
-    inbound: VecDeque<Vec<u8>>,
+    inbound: VecDeque<InboundPacket>,
     outbound: Vec<Vec<u8>>,
+    directed: Vec<BitChatDirectedPacket>,
     ble_links: BTreeMap<u64, BlePublicStream>,
+    peer_routes: BTreeMap<[u8; 8], u64>,
 }
 
 struct PacketTransport(Arc<Mutex<Packets>>);
@@ -64,7 +91,7 @@ impl PublicTransport for PacketTransport {
     fn broadcast(&mut self, wire: &[u8]) -> Result<(), AdapterError> {
         let mut packets = self.0.lock().map_err(|_| AdapterError::Unavailable)?;
         if !packets.enabled
-            || packets.outbound.len() >= MAX_PACKETS
+            || packets.outbound.len() + packets.directed.len() >= MAX_PACKETS
             || wire.len() > MAX_PUBLIC_PACKET_BYTES
         {
             return Err(AdapterError::Unavailable);
@@ -73,9 +100,39 @@ impl PublicTransport for PacketTransport {
         Ok(())
     }
 
+    fn unicast(&mut self, peer: [u8; 8], wire: &[u8]) -> Result<(), AdapterError> {
+        let mut packets = self.0.lock().map_err(|_| AdapterError::Unavailable)?;
+        let link_id = *packets
+            .peer_routes
+            .get(&peer)
+            .ok_or(AdapterError::Unavailable)?;
+        if !packets.enabled
+            || packets.outbound.len() + packets.directed.len() >= MAX_PACKETS
+            || wire.len() > MAX_PUBLIC_PACKET_BYTES
+        {
+            return Err(AdapterError::Unavailable);
+        }
+        packets.directed.push(BitChatDirectedPacket {
+            link_id,
+            bytes: wire.to_vec(),
+        });
+        Ok(())
+    }
+
     fn try_receive(&mut self) -> Result<Option<Vec<u8>>, AdapterError> {
         let mut packets = self.0.lock().map_err(|_| AdapterError::Unavailable)?;
-        Ok(packets.inbound.pop_front())
+        let Some(InboundPacket { wire, link_id }) = packets.inbound.pop_front() else {
+            return Ok(None);
+        };
+        if let (Some(link_id), Ok(now)) = (link_id, u64::try_from(SystemClock.now_ms())) {
+            if packets.peer_routes.len() < MAX_PEER_ROUTES {
+                if let Some(peer) = verify_announcement(&wire, now) {
+                    // The route locates a connection. Noise authenticates its peer.
+                    packets.peer_routes.entry(peer.id()).or_insert(link_id);
+                }
+            }
+        }
+        Ok(Some(wire))
     }
 }
 
@@ -93,6 +150,7 @@ fn ffi_error(error: AdapterError) -> FfiError {
 pub struct BitChatSession {
     manager: Mutex<ProtocolManager>,
     packets: Arc<Mutex<Packets>>,
+    private_enabled: bool,
 }
 
 impl std::fmt::Debug for BitChatSession {
@@ -101,12 +159,11 @@ impl std::fmt::Debug for BitChatSession {
     }
 }
 
-#[uniffi::export]
 impl BitChatSession {
-    #[uniffi::constructor]
-    pub fn open(
+    fn open_mode(
         nickname: String,
         keys: Arc<dyn BitChatKeyCallbacks>,
+        private_enabled: bool,
     ) -> Result<Arc<Self>, FfiError> {
         let material = Zeroizing::new(
             keys.load_bitchat_identity()
@@ -122,18 +179,51 @@ impl BitChatSession {
         let sender =
             PublicSender::from_secrets(nickname, noise, seed).ok_or(FfiError::InvalidArgument)?;
         let packets = Arc::new(Mutex::new(Packets::default()));
+        let mut adapter = BitChatAdapter::new(
+            Box::new(PacketTransport(packets.clone())),
+            Arc::new(SystemClock),
+            sender,
+        );
+        if private_enabled {
+            adapter = adapter
+                .with_private_identity(Zeroizing::new(*noise))
+                .map_err(ffi_error)?;
+        }
         let mut manager = ProtocolManager::default();
-        manager
-            .register(Box::new(BitChatAdapter::new(
-                Box::new(PacketTransport(packets.clone())),
-                Arc::new(SystemClock),
-                sender,
-            )))
-            .map_err(ffi_error)?;
+        manager.register(Box::new(adapter)).map_err(ffi_error)?;
         Ok(Arc::new(Self {
             manager: Mutex::new(manager),
             packets,
+            private_enabled,
         }))
+    }
+
+    fn poll(&self) -> Result<Vec<InteroperableMessage>, FfiError> {
+        self.manager
+            .lock()
+            .map_err(|_| FfiError::Busy)?
+            .receive(Protocol::BitChatMesh)
+            .map_err(ffi_error)
+    }
+}
+
+#[uniffi::export]
+impl BitChatSession {
+    #[uniffi::constructor]
+    pub fn open(
+        nickname: String,
+        keys: Arc<dyn BitChatKeyCallbacks>,
+    ) -> Result<Arc<Self>, FfiError> {
+        Self::open_mode(nickname, keys, false)
+    }
+
+    /// Opens a session with private messaging over attributed BLE links.
+    #[uniffi::constructor]
+    pub fn open_with_private(
+        nickname: String,
+        keys: Arc<dyn BitChatKeyCallbacks>,
+    ) -> Result<Arc<Self>, FfiError> {
+        Self::open_mode(nickname, keys, true)
     }
 
     /// A new session is disabled. Disabling it clears all undelivered packets and receive state.
@@ -146,7 +236,8 @@ impl BitChatSession {
     }
 
     pub fn push_packet(&self, packet: Vec<u8>) -> bool {
-        if packet.is_empty() || packet.len() > MAX_PUBLIC_PACKET_BYTES {
+        if packet.is_empty() || packet.len() > MAX_PUBLIC_PACKET_BYTES || is_private_packet(&packet)
+        {
             return false;
         }
         let Ok(mut packets) = self.packets.lock() else {
@@ -155,7 +246,10 @@ impl BitChatSession {
         if !packets.enabled || packets.inbound.len() >= MAX_PACKETS {
             return false;
         }
-        packets.inbound.push_back(packet);
+        packets.inbound.push_back(InboundPacket {
+            wire: packet,
+            link_id: None,
+        });
         true
     }
 
@@ -175,10 +269,16 @@ impl BitChatSession {
             return false;
         }
         ble_links.entry(link_id).or_default().push(&chunk, |frame| {
+            if !self.private_enabled && is_private_packet(&frame) {
+                return true;
+            }
             if inbound.len() >= MAX_PACKETS {
                 return false;
             }
-            inbound.push_back(frame);
+            inbound.push_back(InboundPacket {
+                wire: frame,
+                link_id: self.private_enabled.then_some(link_id),
+            });
             true
         })
     }
@@ -188,19 +288,23 @@ impl BitChatSession {
     pub fn close_ble_link(&self, link_id: u64) {
         if let Ok(mut packets) = self.packets.lock() {
             packets.ble_links.remove(&link_id);
+            packets.peer_routes.retain(|_, route| *route != link_id);
+            packets
+                .inbound
+                .retain(|packet| packet.link_id != Some(link_id));
+            packets.directed.retain(|packet| packet.link_id != link_id);
         }
     }
 
     /// Polls verified public messages and schedules an announcement when due.
     pub fn poll_public_messages(&self) -> Result<Vec<BitChatPublicMessage>, FfiError> {
-        let messages = self
-            .manager
-            .lock()
-            .map_err(|_| FfiError::Busy)?
-            .receive(Protocol::BitChatMesh)
-            .map_err(ffi_error)?;
-        Ok(messages
+        if self.private_enabled {
+            return Err(FfiError::InvalidArgument);
+        }
+        Ok(self
+            .poll()?
             .into_iter()
+            .filter(|message| message.encryption == Some(Encryption::Public))
             .filter_map(|message| {
                 let Content::Text(text) = message.content else {
                     return None;
@@ -213,6 +317,67 @@ impl BitChatSession {
                 })
             })
             .collect())
+    }
+
+    /// Polls authenticated incoming messages and advances pending handshakes.
+    pub fn poll_nearby_messages(&self) -> Result<Vec<BitChatNearbyMessage>, FfiError> {
+        Ok(self
+            .poll()?
+            .into_iter()
+            .filter_map(|message| {
+                let Content::Text(text) = message.content else {
+                    return None;
+                };
+                Some(BitChatNearbyMessage {
+                    id: message.id.to_string(),
+                    sender: message.sender.address,
+                    text,
+                    received_at_ms: message.received_at_ms?,
+                    is_private: message.encryption? == Encryption::EndToEnd,
+                })
+            })
+            .collect())
+    }
+
+    pub fn list_peers(&self) -> Result<Vec<String>, FfiError> {
+        let peers = self
+            .manager
+            .lock()
+            .map_err(|_| FfiError::Busy)?
+            .discover(Protocol::BitChatMesh)
+            .map_err(ffi_error)?;
+        let packets = self.packets.lock().map_err(|_| FfiError::Busy)?;
+        Ok(peers
+            .into_iter()
+            .map(|peer| peer.address)
+            .filter(|address| {
+                packets
+                    .peer_routes
+                    .keys()
+                    .any(|peer_id| peer_identity(*peer_id).address == *address)
+            })
+            .collect())
+    }
+
+    /// Queues a private send. The handshake and Bluetooth delivery are asynchronous.
+    pub fn send_private_text(&self, peer: String, text: String) -> Result<(), FfiError> {
+        let destination = Destination::Peer(ProtocolIdentity {
+            protocol: Protocol::BitChatMesh,
+            address: peer,
+        });
+        self.manager
+            .lock()
+            .map_err(|_| FfiError::Busy)?
+            .send_text(&destination, &text, Encryption::EndToEnd)
+            .map_err(ffi_error)
+    }
+
+    /// Each encrypted packet belongs to exactly one current BLE link.
+    pub fn drain_directed_packets(&self) -> Vec<BitChatDirectedPacket> {
+        self.packets
+            .lock()
+            .map(|mut packets| std::mem::take(&mut packets.directed))
+            .unwrap_or_default()
     }
 
     pub fn send_public_text(&self, text: String) -> Result<(), FfiError> {

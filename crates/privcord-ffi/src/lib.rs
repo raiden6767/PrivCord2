@@ -34,7 +34,10 @@ use std::{
 use zeroize::Zeroizing;
 
 mod bitchat;
-pub use bitchat::{BitChatKeyCallbacks, BitChatPublicMessage, BitChatSession};
+pub use bitchat::{
+    BitChatDirectedPacket, BitChatKeyCallbacks, BitChatNearbyMessage, BitChatPublicMessage,
+    BitChatSession,
+};
 
 uniffi::setup_scaffolding!();
 

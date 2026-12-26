@@ -162,3 +162,74 @@ fn ble_stream_shares_inbound_capacity_with_complete_packets() {
     s.close_ble_link(1);
     assert!(s.push_ble_chunk(2, announcement));
 }
+
+#[test]
+fn private_sessions_exchange_messages_on_the_selected_ble_link() {
+    let a = BitChatSession::open_with_private("Alice".into(), Arc::new(Keys(1))).unwrap();
+    let b = BitChatSession::open_with_private("Bob".into(), Arc::new(Keys(2))).unwrap();
+    let c = BitChatSession::open_with_private("Carol".into(), Arc::new(Keys(3))).unwrap();
+
+    for (sender, receiver, link) in [(&a, &b, 201), (&b, &a, 101), (&c, &a, 102)] {
+        sender.set_enabled(true).unwrap();
+        receiver.set_enabled(true).unwrap();
+        assert!(sender.poll_nearby_messages().unwrap().is_empty());
+        for packet in sender.drain_packets() {
+            assert!(receiver.push_ble_chunk(link, packet));
+        }
+    }
+    assert!(c.list_peers().unwrap().is_empty());
+    assert!(a.poll_nearby_messages().unwrap().is_empty());
+    assert!(b.poll_nearby_messages().unwrap().is_empty());
+    let alice = b.list_peers().unwrap().remove(0);
+    let mut alice_peers = a.list_peers().unwrap();
+    assert_eq!(alice_peers.len(), 2);
+    a.close_ble_link(102);
+    let bob = a.list_peers().unwrap().remove(0);
+    alice_peers.retain(|peer| peer != &bob);
+    assert_eq!(
+        a.send_private_text(alice_peers.remove(0), "unreachable".into()),
+        Err(FfiError::Busy)
+    );
+
+    let pump = |sender: &BitChatSession, receiver: &BitChatSession, outbound_link, inbound_link| {
+        assert!(sender.drain_packets().is_empty());
+        let packets = sender.drain_directed_packets();
+        assert!(!packets.is_empty());
+        for packet in packets {
+            assert_eq!(packet.link_id, outbound_link);
+            assert!(!receiver.push_packet(packet.bytes.clone()));
+            for chunk in packet.bytes.chunks(39) {
+                assert!(receiver.push_ble_chunk(inbound_link, chunk.to_vec()));
+            }
+        }
+        receiver.poll_nearby_messages().unwrap()
+    };
+
+    a.send_private_text(bob.clone(), "Hello Bob".into())
+        .unwrap();
+    assert!(pump(&a, &b, 101, 201).is_empty());
+    assert!(pump(&b, &a, 201, 101).is_empty());
+    let received = pump(&a, &b, 101, 201);
+    assert_eq!(received.len(), 1);
+    assert!(received[0].is_private);
+    assert_eq!(received[0].sender, alice);
+    assert_eq!(received[0].text, "Hello Bob");
+
+    b.send_private_text(alice, "Hello Alice".into()).unwrap();
+    let received = pump(&b, &a, 201, 101);
+    assert_eq!(received.len(), 1);
+    assert!(received[0].is_private);
+    assert_eq!(received[0].sender, bob);
+    assert_eq!(received[0].text, "Hello Alice");
+
+    a.send_private_text(bob.clone(), "Dropped with the link".into())
+        .unwrap();
+    a.close_ble_link(101);
+    assert!(a.drain_directed_packets().is_empty());
+    assert!(a.list_peers().unwrap().is_empty());
+    assert_eq!(
+        a.send_private_text(bob, "Still offline".into()),
+        Err(FfiError::Busy)
+    );
+    assert!(a.drain_packets().is_empty());
+}

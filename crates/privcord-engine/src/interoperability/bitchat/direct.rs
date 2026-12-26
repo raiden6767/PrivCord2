@@ -1,0 +1,250 @@
+use super::{hex, peer_identity, AdapterError, PublicTransport};
+use privcord_crypto::{
+    bitchat::{
+        private::{
+            decode_packet, encode_packet, private_peer_id, PrivateHandshake, PrivatePacketKind,
+            PrivateText, PrivateTransport,
+        },
+        PublicReceiver,
+    },
+    kdf::sha256_hex,
+    rng::{random_array, OsEntropy},
+};
+use privcord_domain::{
+    interoperability::{
+        Content, Destination, Encryption, InteroperableMessage, Protocol, ProtocolConversation,
+        Transport,
+    },
+    signaling::SeenSet,
+    ConversationId, MessageId, UserId,
+};
+use std::collections::BTreeMap;
+use zeroize::Zeroizing;
+
+const MAX_PEERS: usize = 8;
+
+type Peer = [u8; 8];
+
+#[derive(Default)]
+struct Session {
+    pending: Option<PrivateHandshake>,
+    ready: Option<PrivateTransport>,
+    queued: Option<PrivateText>,
+}
+
+pub(super) struct DirectSessions {
+    secret: Zeroizing<[u8; 32]>,
+    local: Peer,
+    peers: BTreeMap<Peer, Session>,
+    seen: SeenSet,
+}
+
+impl DirectSessions {
+    pub(super) fn new(secret: Zeroizing<[u8; 32]>, local: Peer) -> Option<Self> {
+        (private_peer_id(&secret)? == local).then(|| Self {
+            secret,
+            local,
+            peers: BTreeMap::new(),
+            seen: SeenSet::new(4096),
+        })
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.peers.clear();
+        self.seen = SeenSet::new(4096);
+    }
+
+    fn reap(&mut self) {
+        self.peers.retain(|_, session| {
+            if session
+                .pending
+                .as_ref()
+                .is_some_and(PrivateHandshake::is_expired)
+            {
+                session.pending = None;
+                session.queued = None;
+            }
+            if session
+                .ready
+                .as_ref()
+                .is_some_and(PrivateTransport::is_expired)
+            {
+                session.ready = None;
+            }
+            session.ready.is_some() || session.pending.is_some()
+        });
+    }
+
+    pub(super) fn send(
+        &mut self,
+        radio: &mut dyn PublicTransport,
+        public: &PublicReceiver,
+        peer: Peer,
+        text: &str,
+        now: u64,
+    ) -> Result<(), AdapterError> {
+        if text.is_empty() || text.len() > 255 || peer == self.local {
+            return Err(AdapterError::Unsupported);
+        }
+        let known = public
+            .peers()
+            .find(|entry| entry.id() == peer)
+            .ok_or(AdapterError::Unavailable)?;
+        self.reap();
+        if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&peer) {
+            return Err(AdapterError::Unavailable);
+        }
+        let session = self.peers.entry(peer).or_default();
+        if session.queued.is_some() {
+            return Err(AdapterError::Unavailable);
+        }
+        let mut id = random_array::<16>(&mut OsEntropy).map_err(|_| AdapterError::Unavailable)?;
+        if let Some(version) = id.get_mut(6) {
+            *version = (*version & 0x0f) | 0x40;
+        }
+        if let Some(variant) = id.get_mut(8) {
+            *variant = (*variant & 0x3f) | 0x80;
+        }
+        let mut message_id = hex(&id);
+        for index in [20, 16, 12, 8] {
+            message_id.insert(index, '-');
+        }
+        let message = PrivateText {
+            message_id,
+            text: text.into(),
+        };
+        if let Some(ready) = &mut session.ready {
+            let cipher = ready.seal_text(&message).ok_or(AdapterError::Unavailable)?;
+            return send_packet(
+                radio,
+                PrivatePacketKind::Transport,
+                self.local,
+                peer,
+                now,
+                &cipher,
+            );
+        }
+        if session.pending.is_none() {
+            let (pending, first) =
+                PrivateHandshake::initiate(&self.secret, known).ok_or(AdapterError::Unavailable)?;
+            send_packet(
+                radio,
+                PrivatePacketKind::Handshake,
+                self.local,
+                peer,
+                now,
+                &first,
+            )?;
+            session.pending = Some(pending);
+        }
+        session.queued = Some(message);
+        Ok(())
+    }
+
+    pub(super) fn receive(
+        &mut self,
+        radio: &mut dyn PublicTransport,
+        public: &PublicReceiver,
+        wire: &[u8],
+        now: u64,
+    ) -> Option<InteroperableMessage> {
+        let (kind, peer, payload) = decode_packet(wire, self.local, now)?;
+        let known = public.peers().find(|entry| entry.id() == peer)?;
+        self.reap();
+        if kind == PrivatePacketKind::Handshake && payload.len() == 32 {
+            if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&peer) {
+                return None;
+            }
+            let session = self.peers.entry(peer).or_default();
+            if session
+                .pending
+                .as_ref()
+                .is_some_and(|pending| !pending.waiting_for_reply() || self.local < peer)
+            {
+                return None;
+            }
+            let (pending, response) = PrivateHandshake::respond(&self.secret, known, &payload)?;
+            send_packet(radio, kind, self.local, peer, now, &response).ok()?;
+            session.pending = Some(pending);
+            return None;
+        }
+        let session = self.peers.get_mut(&peer)?;
+        if kind == PrivatePacketKind::Handshake {
+            let wait = session.pending.as_ref()?;
+            if payload.len() != if wait.waiting_for_reply() { 96 } else { 64 } {
+                return None;
+            }
+            let queued = session.queued.take();
+            let (ready, reply) = session.pending.take()?.finish(&payload)?;
+            if let Some(reply) = reply {
+                send_packet(radio, kind, self.local, peer, now, &reply).ok()?;
+            }
+            let ready = session.ready.insert(ready);
+            if let Some(text) = queued {
+                let cipher = ready.seal_text(&text)?;
+                send_packet(
+                    radio,
+                    PrivatePacketKind::Transport,
+                    self.local,
+                    peer,
+                    now,
+                    &cipher,
+                )
+                .ok()?;
+            }
+            return None;
+        }
+
+        let text = session.ready.as_mut()?.open_text(&payload)?;
+        let mut scoped = Vec::from(peer);
+        scoped.extend_from_slice(text.message_id.as_bytes());
+        let unique = sha256_hex(&scoped);
+        if !self.seen.first_time(&unique) {
+            return None;
+        }
+        let sender = peer_identity(peer);
+        let conversation = ConversationId::Direct(UserId::new(sender.address.clone()).ok()?);
+        Some(InteroperableMessage {
+            id: MessageId::new(unique).ok()?,
+            external_id: Some(text.message_id),
+            sender,
+            destination: Destination::Peer(peer_identity(self.local)),
+            conversation: ProtocolConversation {
+                protocol: Protocol::BitChatMesh,
+                id: conversation,
+            },
+            content: Content::Text(text.text),
+            // The directed header's timestamp is outside the authenticated payload.
+            sent_at_ms: None,
+            received_at_ms: Some(now),
+            delivery: None,
+            encryption: Some(Encryption::EndToEnd),
+            transport: Some(Transport::Bluetooth),
+            expires_at_ms: None,
+            metadata: None,
+        })
+    }
+}
+
+fn send_packet(
+    radio: &mut dyn PublicTransport,
+    kind: PrivatePacketKind,
+    local: Peer,
+    peer: Peer,
+    now: u64,
+    payload: &[u8],
+) -> Result<(), AdapterError> {
+    let wire = encode_packet(kind, local, peer, now, payload).ok_or(AdapterError::Unsupported)?;
+    radio.unicast(peer, &wire)
+}
+
+pub(super) fn peer_address(address: &str) -> Option<Peer> {
+    if !address.is_ascii() || address.len() != 16 {
+        return None;
+    }
+    let mut peer = [0; 8];
+    for (index, byte) in peer.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(address.get(index * 2..index * 2 + 2)?, 16).ok()?;
+    }
+    (hex(&peer) == address).then_some(peer)
+}

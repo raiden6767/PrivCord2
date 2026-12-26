@@ -169,6 +169,7 @@ type WireQueue = Arc<Mutex<VecDeque<Vec<u8>>>>;
 struct Radio {
     inbox: WireQueue,
     remote: WireQueue,
+    remote_peer: Option<[u8; 8]>,
     online: bool,
 }
 
@@ -189,12 +190,23 @@ impl PublicTransport for Radio {
 
     fn broadcast(&mut self, wire: &[u8]) -> Result<(), AdapterError> {
         assert!(self.online);
+        assert!(matches!(wire.get(1), Some(1 | 2)));
         let mut remote = self.remote.lock().unwrap();
         remote.push_back(wire.to_vec());
         // A relayed copy can change the hop limit without changing the signed packet.
         let mut relayed = wire.to_vec();
         *relayed.get_mut(2).unwrap() = 3;
         remote.push_back(relayed);
+        Ok(())
+    }
+
+    fn unicast(&mut self, peer: [u8; 8], wire: &[u8]) -> Result<(), AdapterError> {
+        if !self.online || self.remote_peer != Some(peer) {
+            return Err(AdapterError::Unavailable);
+        }
+        assert!(matches!(wire.get(1), Some(0x10 | 0x11)));
+        assert_eq!(wire.get(22..30), Some(peer.as_slice()));
+        self.remote.lock().unwrap().push_back(wire.to_vec());
         Ok(())
     }
 
@@ -225,6 +237,7 @@ fn bit_chat_adapter_exchanges_public_text_within_its_own_namespace() {
                 Box::new(Radio {
                     inbox,
                     remote,
+                    remote_peer: None,
                     online: false,
                 }),
                 clock.clone(),
@@ -282,6 +295,92 @@ fn bit_chat_adapter_exchanges_public_text_within_its_own_namespace() {
     );
     b.set_enabled(protocol, false).unwrap();
     assert_eq!(b.receive(protocol), Err(AdapterError::Disabled));
+}
+
+#[test]
+fn bit_chat_private_text_uses_only_peer_addressed_noise_packets() {
+    use privcord_crypto::bitchat::private::private_peer_id;
+    use privcord_domain::codec::hex;
+    use zeroize::Zeroizing;
+
+    let inbox_a = WireQueue::default();
+    let inbox_b = WireQueue::default();
+    let clock = FakeClock::at(1_700_000_000_000);
+    let protocol = Protocol::BitChatMesh;
+    let mut a = ProtocolManager::default();
+    let mut b = ProtocolManager::default();
+    for (manager, key, remote_key, inbox, remote) in [
+        (&mut a, [1; 32], [2; 32], inbox_a.clone(), inbox_b.clone()),
+        (&mut b, [2; 32], [1; 32], inbox_b.clone(), inbox_a.clone()),
+    ] {
+        let sender = PublicSender::from_secrets("Nearby".into(), &key, &[3; 32]).unwrap();
+        let adapter = BitChatAdapter::new(
+            Box::new(Radio {
+                inbox,
+                remote,
+                remote_peer: private_peer_id(&remote_key),
+                online: false,
+            }),
+            clock.clone(),
+            sender,
+        )
+        .with_private_identity(Zeroizing::new(key))
+        .unwrap();
+        manager.register(Box::new(adapter)).unwrap();
+        manager.set_enabled(protocol, true).unwrap();
+    }
+    let target = |key| {
+        Destination::Peer(ProtocolIdentity {
+            protocol,
+            address: hex(&private_peer_id(&[key; 32]).unwrap()),
+        })
+    };
+    assert_eq!(
+        a.send_text(&target(2), "too early", Encryption::EndToEnd),
+        Err(AdapterError::Unsupported)
+    );
+    assert!(a.receive(protocol).unwrap().is_empty());
+    assert!(b.receive(protocol).unwrap().is_empty());
+    assert!(a.receive(protocol).unwrap().is_empty());
+
+    assert_eq!(
+        a.send_text(&target(2), "never public", Encryption::Public),
+        Err(AdapterError::ProtectionUnavailable)
+    );
+    a.send_text(&target(2), "only Bob sees this", Encryption::EndToEnd)
+        .unwrap();
+    assert!(b.receive(protocol).unwrap().is_empty());
+    assert!(a.receive(protocol).unwrap().is_empty());
+    let encrypted = inbox_b.lock().unwrap().back().unwrap().clone();
+    assert!(!encrypted
+        .windows(b"only Bob sees this".len())
+        .any(|value| value == b"only Bob sees this"));
+    let messages = b.receive(protocol).unwrap();
+    let received = messages.first().unwrap();
+    assert_eq!(received.encryption, Some(Encryption::EndToEnd));
+    assert_eq!(received.content, Content::Text("only Bob sees this".into()));
+    assert_eq!(received.destination, target(2));
+    inbox_b.lock().unwrap().push_back(encrypted);
+    assert!(b.receive(protocol).unwrap().is_empty());
+
+    b.send_text(&target(1), "only Alice sees this", Encryption::EndToEnd)
+        .unwrap();
+    let messages = a.receive(protocol).unwrap();
+    assert_eq!(
+        messages.first().unwrap().content,
+        Content::Text("only Alice sees this".into())
+    );
+    assert_eq!(
+        messages.first().unwrap().encryption,
+        Some(Encryption::EndToEnd)
+    );
+
+    b.set_enabled(protocol, false).unwrap();
+    b.set_enabled(protocol, true).unwrap();
+    assert_eq!(
+        b.send_text(&target(1), "old session", Encryption::EndToEnd),
+        Err(AdapterError::Unsupported)
+    );
 }
 
 #[test]

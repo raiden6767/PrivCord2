@@ -1,4 +1,6 @@
-//! Opt-in BitChat public text over a host's separate BLE service.
+//! Opt-in BitChat messaging over a host's separate BLE service.
+
+mod direct;
 
 use super::{Adapter, AdapterError, AdapterState};
 use privcord_crypto::bitchat::{PublicEvent, PublicReceiver, PublicSender};
@@ -11,6 +13,7 @@ use privcord_domain::{
 };
 use privcord_ports::Clock;
 use std::{collections::HashSet, sync::Arc};
+use zeroize::Zeroizing;
 
 pub const PUBLIC_ROOM: &str = "nearby";
 const MAX_POLL_PACKETS: usize = 32;
@@ -23,6 +26,11 @@ pub trait PublicTransport: Send {
     fn stop(&mut self);
     fn online(&self) -> bool;
     fn broadcast(&mut self, wire: &[u8]) -> Result<(), AdapterError>;
+    /// Queue a directed packet on the selected peer link. Hosts without
+    /// peer routing leave this unavailable.
+    fn unicast(&mut self, _peer: [u8; 8], _wire: &[u8]) -> Result<(), AdapterError> {
+        Err(AdapterError::Unavailable)
+    }
     fn try_receive(&mut self) -> Result<Option<Vec<u8>>, AdapterError>;
 }
 
@@ -34,6 +42,7 @@ pub struct BitChatAdapter {
     started: bool,
     announced_at: Option<u64>,
     last_text_at: Option<u64>,
+    direct: Option<direct::DirectSessions>,
 }
 
 impl std::fmt::Debug for BitChatAdapter {
@@ -58,7 +67,20 @@ impl BitChatAdapter {
             started: false,
             announced_at: None,
             last_text_at: None,
+            direct: None,
         }
+    }
+
+    /// Enable private sessions for a host that can route by BitChat peer ID.
+    pub fn with_private_identity(
+        mut self,
+        secret: Zeroizing<[u8; 32]>,
+    ) -> Result<Self, AdapterError> {
+        self.direct = Some(
+            direct::DirectSessions::new(secret, self.sender.id())
+                .ok_or(AdapterError::Unavailable)?,
+        );
+        Ok(self)
     }
 
     fn ready(&self) -> Result<(), AdapterError> {
@@ -99,7 +121,7 @@ fn hex(bytes: &[u8]) -> String {
     id
 }
 
-fn identity(peer: [u8; 8]) -> ProtocolIdentity {
+pub fn peer_identity(peer: [u8; 8]) -> ProtocolIdentity {
     ProtocolIdentity {
         protocol: Protocol::BitChatMesh,
         address: hex(&peer),
@@ -127,6 +149,9 @@ impl Adapter for BitChatAdapter {
             self.started = false;
             self.announced_at = None;
             self.receiver = PublicReceiver::default();
+            if let Some(direct) = &mut self.direct {
+                direct.clear();
+            }
         }
     }
 
@@ -148,16 +173,29 @@ impl Adapter for BitChatAdapter {
             .peers()
             .map(|peer| peer.id())
             .filter(|id| *id != own)
-            .map(identity)
+            .map(peer_identity)
             .collect())
     }
 
     fn capabilities(&self, destination: &Destination) -> HashSet<Capability> {
-        if self.state() == AdapterState::Ready && is_public_room(destination) {
-            HashSet::from([Capability::PublicText, Capability::Offline])
-        } else {
-            HashSet::new()
+        if self.state() != AdapterState::Ready {
+            return HashSet::new();
         }
+        if is_public_room(destination) {
+            return HashSet::from([Capability::PublicText, Capability::Offline]);
+        }
+        if let Destination::Peer(peer) = destination {
+            if self.direct.is_some()
+                && peer.protocol == Protocol::BitChatMesh
+                && self
+                    .receiver
+                    .peers()
+                    .any(|known| known.id() != self.sender.id() && hex(&known.id()) == peer.address)
+            {
+                return HashSet::from([Capability::PrivateText, Capability::Offline]);
+            }
+        }
+        HashSet::new()
     }
 
     fn send_text(
@@ -167,6 +205,18 @@ impl Adapter for BitChatAdapter {
         encryption: Encryption,
     ) -> Result<(), AdapterError> {
         self.ready()?;
+        if let (Destination::Peer(peer), Encryption::EndToEnd) = (destination, encryption) {
+            if peer.protocol != Protocol::BitChatMesh {
+                return Err(AdapterError::Unsupported);
+            }
+            let now = self.now()?;
+            let address = direct::peer_address(&peer.address).ok_or(AdapterError::Unsupported)?;
+            let direct = self
+                .direct
+                .as_mut()
+                .ok_or(AdapterError::ProtectionUnavailable)?;
+            return direct.send(self.transport.as_mut(), &self.receiver, address, text, now);
+        }
         if !is_public_room(destination) || encryption != Encryption::Public {
             return Err(AdapterError::ProtectionUnavailable);
         }
@@ -199,6 +249,12 @@ impl Adapter for BitChatAdapter {
             }) else {
                 break;
             };
+            if let Some(message) = self.direct.as_mut().and_then(|direct| {
+                direct.receive(self.transport.as_mut(), &self.receiver, &wire, now)
+            }) {
+                messages.push(message);
+                continue;
+            }
             let Some(PublicEvent::Text {
                 sender,
                 text,
@@ -216,7 +272,7 @@ impl Adapter for BitChatAdapter {
             messages.push(InteroperableMessage {
                 id,
                 external_id: Some(external_id),
-                sender: identity(sender),
+                sender: peer_identity(sender),
                 destination: Destination::PublicRoom {
                     protocol: Protocol::BitChatMesh,
                     address: PUBLIC_ROOM.into(),

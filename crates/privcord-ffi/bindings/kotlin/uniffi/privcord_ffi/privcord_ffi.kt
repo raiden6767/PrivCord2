@@ -1267,13 +1267,21 @@ internal object IntegrityCheckingUniffiLib {
     ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatsession_close_ble_link(
     ): Int
+    external fun uniffi_privcord_ffi_checksum_method_bitchatsession_drain_directed_packets(
+    ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatsession_drain_packets(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_bitchatsession_list_peers(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_bitchatsession_poll_nearby_messages(
     ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatsession_poll_public_messages(
     ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatsession_push_ble_chunk(
     ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatsession_push_packet(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_method_bitchatsession_send_private_text(
     ): Int
     external fun uniffi_privcord_ffi_checksum_method_bitchatsession_send_public_text(
     ): Int
@@ -1284,6 +1292,8 @@ internal object IntegrityCheckingUniffiLib {
     external fun uniffi_privcord_ffi_checksum_constructor_signalingclient_new(
     ): Int
     external fun uniffi_privcord_ffi_checksum_constructor_bitchatsession_open(
+    ): Int
+    external fun uniffi_privcord_ffi_checksum_constructor_bitchatsession_open_with_private(
     ): Int
     external fun ffi_privcord_ffi_uniffi_contract_version(
     ): Int
@@ -1673,9 +1683,17 @@ internal object UniffiLib {
     ): Unit
     external fun uniffi_privcord_ffi_fn_constructor_bitchatsession_open(`nickname`: RustBuffer.ByValue,`keys`: Long,uniffi_out_err: Pointer, 
     ): Long
+    external fun uniffi_privcord_ffi_fn_constructor_bitchatsession_open_with_private(`nickname`: RustBuffer.ByValue,`keys`: Long,uniffi_out_err: Pointer, 
+    ): Long
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_close_ble_link(`ptr`: Long,`linkId`: Long,uniffi_out_err: Pointer, 
     ): Unit
+    external fun uniffi_privcord_ffi_fn_method_bitchatsession_drain_directed_packets(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_drain_packets(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_bitchatsession_list_peers(`ptr`: Long,uniffi_out_err: Pointer, 
+    ): RustBuffer.ByValue
+    external fun uniffi_privcord_ffi_fn_method_bitchatsession_poll_nearby_messages(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_poll_public_messages(`ptr`: Long,uniffi_out_err: Pointer, 
     ): RustBuffer.ByValue
@@ -1683,6 +1701,8 @@ internal object UniffiLib {
     ): Byte
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_push_packet(`ptr`: Long,`packet`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Byte
+    external fun uniffi_privcord_ffi_fn_method_bitchatsession_send_private_text(`ptr`: Long,`peer`: RustBuffer.ByValue,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
+    ): Unit
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_send_public_text(`ptr`: Long,`text`: RustBuffer.ByValue,uniffi_out_err: Pointer, 
     ): Unit
     external fun uniffi_privcord_ffi_fn_method_bitchatsession_set_enabled(`ptr`: Long,`enabled`: Byte,uniffi_out_err: Pointer, 
@@ -2304,7 +2324,16 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_close_ble_link() and 0xFFFF) != 45668) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_drain_directed_packets() and 0xFFFF) != 59255) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_drain_packets() and 0xFFFF) != 54663) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_list_peers() and 0xFFFF) != 24128) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_poll_nearby_messages() and 0xFFFF) != 50394) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_poll_public_messages() and 0xFFFF) != 20598) {
@@ -2314,6 +2343,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_push_packet() and 0xFFFF) != 3730) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_send_private_text() and 0xFFFF) != 15072) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_privcord_ffi_checksum_method_bitchatsession_send_public_text() and 0xFFFF) != 6569) {
@@ -2329,6 +2361,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if ((lib.uniffi_privcord_ffi_checksum_constructor_bitchatsession_open() and 0xFFFF) != 31472) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if ((lib.uniffi_privcord_ffi_checksum_constructor_bitchatsession_open_with_private() and 0xFFFF) != 56872) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -3198,7 +3233,19 @@ public interface BitChatSessionInterface {
      */
     fun `closeBleLink`(`linkId`: kotlin.ULong)
     
+    /**
+     * Each encrypted packet belongs to exactly one current BLE link.
+     */
+    fun `drainDirectedPackets`(): List<BitChatDirectedPacket>
+    
     fun `drainPackets`(): List<kotlin.ByteArray>
+    
+    fun `listPeers`(): List<kotlin.String>
+    
+    /**
+     * Polls authenticated incoming messages and advances pending handshakes.
+     */
+    fun `pollNearbyMessages`(): List<BitChatNearbyMessage>
     
     /**
      * Polls verified public messages and schedules an announcement when due.
@@ -3212,6 +3259,11 @@ public interface BitChatSessionInterface {
     fun `pushBleChunk`(`linkId`: kotlin.ULong, `chunk`: kotlin.ByteArray): kotlin.Boolean
     
     fun `pushPacket`(`packet`: kotlin.ByteArray): kotlin.Boolean
+    
+    /**
+     * Queues a private send. The handshake and Bluetooth delivery are asynchronous.
+     */
+    fun `sendPrivateText`(`peer`: kotlin.String, `text`: kotlin.String)
     
     fun `sendPublicText`(`text`: kotlin.String)
     
@@ -3349,11 +3401,58 @@ open class BitChatSession: Disposable, AutoCloseable, BitChatSessionInterface
     
     
 
+    
+    /**
+     * Each encrypted packet belongs to exactly one current BLE link.
+     */override fun `drainDirectedPackets`(): List<BitChatDirectedPacket> {
+            return FfiConverterSequenceTypeBitChatDirectedPacket.lift(
+    callWithHandle {
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_privcord_ffi_fn_method_bitchatsession_drain_directed_packets(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
     override fun `drainPackets`(): List<kotlin.ByteArray> {
             return FfiConverterSequenceByteArray.lift(
     callWithHandle {
     uniffiRustCall() { _status ->
     UniffiLib.uniffi_privcord_ffi_fn_method_bitchatsession_drain_packets(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    @Throws(FfiException::class)override fun `listPeers`(): List<kotlin.String> {
+            return FfiConverterSequenceString.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_privcord_ffi_fn_method_bitchatsession_list_peers(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * Polls authenticated incoming messages and advances pending handshakes.
+     */
+    @Throws(FfiException::class)override fun `pollNearbyMessages`(): List<BitChatNearbyMessage> {
+            return FfiConverterSequenceTypeBitChatNearbyMessage.lift(
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_privcord_ffi_fn_method_bitchatsession_poll_nearby_messages(
         it,
         _status)
 }
@@ -3413,6 +3512,24 @@ open class BitChatSession: Disposable, AutoCloseable, BitChatSessionInterface
     
 
     
+    /**
+     * Queues a private send. The handshake and Bluetooth delivery are asynchronous.
+     */
+    @Throws(FfiException::class)override fun `sendPrivateText`(`peer`: kotlin.String, `text`: kotlin.String)
+        = 
+    callWithHandle {
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_privcord_ffi_fn_method_bitchatsession_send_private_text(
+        it,
+        
+        FfiConverterString.lower(`peer`),
+        FfiConverterString.lower(`text`),_status)
+}
+    }
+    
+    
+
+    
     @Throws(FfiException::class)override fun `sendPublicText`(`text`: kotlin.String)
         = 
     callWithHandle {
@@ -3455,6 +3572,23 @@ open class BitChatSession: Disposable, AutoCloseable, BitChatSessionInterface
             return FfiConverterTypeBitChatSession.lift(
     uniffiRustCallWithError(FfiException) { _status ->
     UniffiLib.uniffi_privcord_ffi_fn_constructor_bitchatsession_open(
+    
+        
+        FfiConverterString.lower(`nickname`),
+        FfiConverterTypeBitChatKeyCallbacks.lower(`keys`),_status)
+}
+    )
+    }
+    
+
+        
+    /**
+     * Opens a session with private messaging over attributed BLE links.
+     */
+    @Throws(FfiException::class) fun `openWithPrivate`(`nickname`: kotlin.String, `keys`: BitChatKeyCallbacks): BitChatSession {
+            return FfiConverterTypeBitChatSession.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.uniffi_privcord_ffi_fn_constructor_bitchatsession_open_with_private(
     
         
         FfiConverterString.lower(`nickname`),
@@ -9323,6 +9457,97 @@ public object FfiConverterTypeBackgroundPlanDto: FfiConverterRustBuffer<Backgrou
 
 
 
+data class BitChatDirectedPacket (
+    var `linkId`: kotlin.ULong
+    , 
+    var `bytes`: kotlin.ByteArray
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBitChatDirectedPacket: FfiConverterRustBuffer<BitChatDirectedPacket> {
+    override fun read(buf: ByteBuffer): BitChatDirectedPacket {
+        return BitChatDirectedPacket(
+            FfiConverterULong.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BitChatDirectedPacket) = (
+            FfiConverterULong.allocationSize(value.`linkId`) +
+            FfiConverterByteArray.allocationSize(value.`bytes`)
+    )
+
+    override fun write(value: BitChatDirectedPacket, buf: ByteBuffer) {
+            FfiConverterULong.write(value.`linkId`, buf)
+            FfiConverterByteArray.write(value.`bytes`, buf)
+    }
+}
+
+
+
+data class BitChatNearbyMessage (
+    var `id`: kotlin.String
+    , 
+    var `sender`: kotlin.String
+    , 
+    var `text`: kotlin.String
+    , 
+    var `receivedAtMs`: kotlin.ULong
+    , 
+    var `isPrivate`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeBitChatNearbyMessage: FfiConverterRustBuffer<BitChatNearbyMessage> {
+    override fun read(buf: ByteBuffer): BitChatNearbyMessage {
+        return BitChatNearbyMessage(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: BitChatNearbyMessage) = (
+            FfiConverterString.allocationSize(value.`id`) +
+            FfiConverterString.allocationSize(value.`sender`) +
+            FfiConverterString.allocationSize(value.`text`) +
+            FfiConverterULong.allocationSize(value.`receivedAtMs`) +
+            FfiConverterBoolean.allocationSize(value.`isPrivate`)
+    )
+
+    override fun write(value: BitChatNearbyMessage, buf: ByteBuffer) {
+            FfiConverterString.write(value.`id`, buf)
+            FfiConverterString.write(value.`sender`, buf)
+            FfiConverterString.write(value.`text`, buf)
+            FfiConverterULong.write(value.`receivedAtMs`, buf)
+            FfiConverterBoolean.write(value.`isPrivate`, buf)
+    }
+}
+
+
+
 data class BitChatPublicMessage (
     var `id`: kotlin.String
     , 
@@ -14097,6 +14322,62 @@ public object FfiConverterSequenceByteArray: FfiConverterRustBuffer<List<kotlin.
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterByteArray.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeBitChatDirectedPacket: FfiConverterRustBuffer<List<BitChatDirectedPacket>> {
+    override fun read(buf: ByteBuffer): List<BitChatDirectedPacket> {
+        val len = buf.getInt()
+        return List<BitChatDirectedPacket>(len) {
+            FfiConverterTypeBitChatDirectedPacket.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<BitChatDirectedPacket>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeBitChatDirectedPacket.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<BitChatDirectedPacket>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeBitChatDirectedPacket.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeBitChatNearbyMessage: FfiConverterRustBuffer<List<BitChatNearbyMessage>> {
+    override fun read(buf: ByteBuffer): List<BitChatNearbyMessage> {
+        val len = buf.getInt()
+        return List<BitChatNearbyMessage>(len) {
+            FfiConverterTypeBitChatNearbyMessage.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<BitChatNearbyMessage>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeBitChatNearbyMessage.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<BitChatNearbyMessage>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeBitChatNearbyMessage.write(it, buf)
         }
     }
 }
