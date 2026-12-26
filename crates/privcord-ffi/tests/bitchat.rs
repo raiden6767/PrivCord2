@@ -182,7 +182,9 @@ fn private_sessions_exchange_messages_on_the_selected_ble_link() {
     assert!(c.list_peers().unwrap().is_empty());
     assert!(a.poll_nearby_messages().unwrap().is_empty());
     assert!(b.poll_nearby_messages().unwrap().is_empty());
-    let alice = b.list_peers().unwrap().remove(0);
+    let alice = b.list_peer_details().unwrap().remove(0);
+    assert_eq!(alice.nickname, "Alice");
+    let alice = alice.address;
     let mut alice_peers = a.list_peers().unwrap();
     assert_eq!(alice_peers.len(), 2);
     a.close_ble_link(102);

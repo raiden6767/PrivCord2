@@ -1,4 +1,12 @@
 {
+  "bitchat-native-chat-ui": [
+    {
+      "title": "Nearby BitChat matches the Android chat experience",
+      "areas": ["Android"],
+      "changed": "Nearby BitChat opens a full screen with peer names and IDs, unread indicators, and separate public and private conversations. Its messages use the app’s chat bubbles and send controls.",
+      "why": "People can recognize the peer they are messaging and read or send messages in a familiar layout."
+    }
+  ],
   "bitchat-private-inbox": [
     {
       "title": "Nearby BitChat private messages",

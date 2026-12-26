@@ -121,6 +121,7 @@ class MainActivity : FragmentActivity() {
 // Where the user is, as plain text so it survives process death and rotation:
 // "home", "add", "newgroup", "chat:<id>" (friend or group chat), "group:<groupId>" (details).
 private const val HOME = "home"
+private const val BITCHAT = "bitchat"
 private const val SHARE_CONSUMED = "share_consumed"
 
 @Composable
@@ -147,18 +148,17 @@ private fun RootScreen(viewModel: AppViewModel) {
     var nukeOpen by rememberSaveable { mutableStateOf(false) }
     var panic by remember { mutableStateOf(false) }
     var channelsOpen by rememberSaveable { mutableStateOf(false) }
-    var bitChatOpen by remember { mutableStateOf(false) }
     val canOpenBitChat = {
-        !viewModel.locked.value && !nukeOpen && viewModel.settings.value.network.allowsPublicBitChat
+        route == BITCHAT && !viewModel.locked.value && !nukeOpen && viewModel.settings.value.network.allowsPublicBitChat
     }
     val bitChatRestriction = when {
         !settings.network.bluetooth -> "Turn on Bluetooth in PrivCord’s connection settings."
         settings.network.torMode -> "Nearby BitChat is unavailable while Tor mode is on."
-        !settings.network.transportMode.allowsPassiveBluetooth -> "This connection mode disables nearby public chat."
+        !settings.network.transportMode.allowsPassiveBluetooth -> "This connection mode disables Nearby BitChat."
         else -> null
     }
     LaunchedEffect(locked, nukeOpen) {
-        if (locked || nukeOpen) bitChatOpen = false
+        if ((locked || nukeOpen) && route == BITCHAT) route = HOME
     }
     var friendDialog by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -391,7 +391,7 @@ private fun RootScreen(viewModel: AppViewModel) {
                 onAddFriend = { route = "add" },
                 onNewGroup = { route = "newgroup" },
                 onChannels = { channelsOpen = true },
-                onNearbyBitChat = { bitChatOpen = true },
+                onNearbyBitChat = { route = BITCHAT },
                 onOpenSettings = { settingsOpen = true },
                 onClearNotice = viewModel::clearNotice,
                 onSearch = viewModel::search,
@@ -444,6 +444,16 @@ private fun RootScreen(viewModel: AppViewModel) {
         else -> {
             val openChatId = shown.takeIf { it.startsWith("chat:") }?.removePrefix("chat:")
             when {
+                shown == BITCHAT -> com.duochat.app.ui.BitChatScreen(
+                    allowed = canOpenBitChat,
+                    restriction = bitChatRestriction,
+                    onOpenSettings = {
+                        route = HOME
+                        settingsOpen = true
+                    },
+                    onBack = back,
+                )
+
                 shown == "add" -> {
                     AddFriendScreen(
                         state = state,
@@ -571,20 +581,8 @@ private fun RootScreen(viewModel: AppViewModel) {
                     onDismiss = { channelsOpen = false },
                     onOpenBitChat = {
                         channelsOpen = false
-                        bitChatOpen = true
+                        route = BITCHAT
                     },
-                )
-            }
-
-            if (bitChatOpen && !locked && !nukeOpen) {
-                com.duochat.app.ui.BitChatDialog(
-                    allowed = canOpenBitChat,
-                    restriction = bitChatRestriction,
-                    onOpenSettings = {
-                        bitChatOpen = false
-                        settingsOpen = true
-                    },
-                    onDismiss = { bitChatOpen = false },
                 )
             }
 

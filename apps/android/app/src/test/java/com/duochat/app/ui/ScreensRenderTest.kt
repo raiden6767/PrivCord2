@@ -276,6 +276,26 @@ open class ScreensRenderTest {
     }
 
     @Test
+    fun nearbyBitChatExplainsRestrictedModeAndLinksToSettings() {
+        var opens = 0
+        snapshot {
+            DuoChatTheme(AppSettings(theme = "dark")) {
+                BitChatScreen(
+                    allowed = { false },
+                    restriction = "This connection mode disables Nearby BitChat.",
+                    onOpenSettings = { opens++ },
+                    onBack = {},
+                )
+            }
+        }
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("This connection mode disables Nearby BitChat.").assertExists()
+        compose.onNodeWithText("Join nearby room").assertDoesNotExist()
+        compose.onNodeWithText("Open settings").performClick()
+        compose.runOnIdle { org.junit.Assert.assertEquals(1, opens) }
+    }
+
+    @Test
     fun onboarding() = snapshot {
         DuoChatTheme(AppSettings(theme = "light")) { OnboardingScreen(onCreate = { _, _, _ -> }) }
     }

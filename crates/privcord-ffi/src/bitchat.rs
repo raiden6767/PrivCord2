@@ -52,6 +52,17 @@ pub struct BitChatDirectedPacket {
     pub bytes: Vec<u8>,
 }
 
+#[derive(Debug, uniffi::Record)]
+pub struct BitChatNearbyPeer {
+    pub address: String,
+    pub nickname: String,
+}
+
+struct PeerRoute {
+    link_id: u64,
+    nickname: String,
+}
+
 struct InboundPacket {
     wire: Vec<u8>,
     link_id: Option<u64>,
@@ -64,7 +75,7 @@ struct Packets {
     outbound: Vec<Vec<u8>>,
     directed: Vec<BitChatDirectedPacket>,
     ble_links: BTreeMap<u64, BlePublicStream>,
-    peer_routes: BTreeMap<[u8; 8], u64>,
+    peer_routes: BTreeMap<[u8; 8], PeerRoute>,
 }
 
 struct PacketTransport(Arc<Mutex<Packets>>);
@@ -101,15 +112,16 @@ impl PublicTransport for PacketTransport {
     }
 
     fn peer_link(&self, peer: [u8; 8]) -> Option<u64> {
-        self.0.lock().ok()?.peer_routes.get(&peer).copied()
+        Some(self.0.lock().ok()?.peer_routes.get(&peer)?.link_id)
     }
 
     fn unicast(&mut self, peer: [u8; 8], wire: &[u8]) -> Result<(), AdapterError> {
         let mut packets = self.0.lock().map_err(|_| AdapterError::Unavailable)?;
-        let link_id = *packets
+        let link_id = packets
             .peer_routes
             .get(&peer)
-            .ok_or(AdapterError::Unavailable)?;
+            .ok_or(AdapterError::Unavailable)?
+            .link_id;
         if !packets.enabled
             || packets.outbound.len() + packets.directed.len() >= MAX_PACKETS
             || wire.len() > MAX_PUBLIC_PACKET_BYTES
@@ -132,7 +144,10 @@ impl PublicTransport for PacketTransport {
             if packets.peer_routes.len() < MAX_PEER_ROUTES {
                 if let Some(peer) = verify_announcement(&wire, now) {
                     // The route locates a connection. Noise authenticates its peer.
-                    packets.peer_routes.entry(peer.id()).or_insert(link_id);
+                    packets.peer_routes.entry(peer.id()).or_insert(PeerRoute {
+                        link_id,
+                        nickname: peer.nickname,
+                    });
                 }
             }
         }
@@ -292,7 +307,9 @@ impl BitChatSession {
     pub fn close_ble_link(&self, link_id: u64) {
         if let Ok(mut packets) = self.packets.lock() {
             packets.ble_links.remove(&link_id);
-            packets.peer_routes.retain(|_, route| *route != link_id);
+            packets
+                .peer_routes
+                .retain(|_, route| route.link_id != link_id);
             packets
                 .inbound
                 .retain(|packet| packet.link_id != Some(link_id));
@@ -344,6 +361,15 @@ impl BitChatSession {
     }
 
     pub fn list_peers(&self) -> Result<Vec<String>, FfiError> {
+        Ok(self
+            .list_peer_details()?
+            .into_iter()
+            .map(|peer| peer.address)
+            .collect())
+    }
+
+    /// The nickname comes from the signed announcement. Routing uses the address.
+    pub fn list_peer_details(&self) -> Result<Vec<BitChatNearbyPeer>, FfiError> {
         let peers = self
             .manager
             .lock()
@@ -351,14 +377,15 @@ impl BitChatSession {
             .discover(Protocol::BitChatMesh)
             .map_err(ffi_error)?;
         let packets = self.packets.lock().map_err(|_| FfiError::Busy)?;
-        Ok(peers
-            .into_iter()
-            .map(|peer| peer.address)
-            .filter(|address| {
-                packets
-                    .peer_routes
-                    .keys()
-                    .any(|peer_id| peer_identity(*peer_id).address == *address)
+        Ok(packets
+            .peer_routes
+            .iter()
+            .filter_map(|(id, route)| {
+                let identity = peer_identity(*id);
+                peers.contains(&identity).then(|| BitChatNearbyPeer {
+                    address: identity.address,
+                    nickname: route.nickname.clone(),
+                })
             })
             .collect())
     }

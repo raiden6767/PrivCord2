@@ -5,6 +5,7 @@ import com.duochat.app.ble.AndroidMeshRadio
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import uniffi.privcord_ffi.BitChatNearbyMessage
+import uniffi.privcord_ffi.BitChatNearbyPeer
 import uniffi.privcord_ffi.BitChatSession
 
 /** Foreground transport for public and directed BitChat packets. All radio calls run on the main thread. */
@@ -50,7 +51,7 @@ internal class BitChatNearby(context: Context, private val session: BitChatSessi
 
     data class Update(
         val messages: List<BitChatNearbyMessage> = emptyList(),
-        val peers: List<String> = emptyList(),
+        val peers: List<BitChatNearbyPeer> = emptyList(),
         val privateWriteFailed: Boolean = false,
     )
 
@@ -59,7 +60,7 @@ internal class BitChatNearby(context: Context, private val session: BitChatSessi
         check(radio.bitChatRunning())
         val update = withContext(Dispatchers.Default) {
             val messages = session.pollNearbyMessages()
-            Update(messages, session.listPeers())
+            Update(messages, session.listPeerDetails())
         }
         if (!active()) return Update()
         broadcast()

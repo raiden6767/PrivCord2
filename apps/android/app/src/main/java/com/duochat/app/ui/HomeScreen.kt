@@ -347,7 +347,7 @@ fun HomeScreen(
                 ) { sheetOpen = false; onNewGroup() }
                 SheetAction(Icons.Filled.Podcasts, "Public channels", "Open rooms anyone with the name can read") { sheetOpen = false; onChannels() }
                 onNearbyBitChat?.let { open ->
-                    SheetAction(Icons.Filled.Bluetooth, "Nearby BitChat", "Public chat over Bluetooth") {
+                    SheetAction(Icons.Filled.Bluetooth, "Nearby BitChat", "Private and public chat over Bluetooth") {
                         sheetOpen = false
                         open()
                     }

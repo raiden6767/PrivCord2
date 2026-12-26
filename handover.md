@@ -38,6 +38,8 @@
 
 - Android's navigation rerun passed the unit tests and emulator launch at `d1e4d91`. The follow-up `3163a6b` exposes the private inbox. Its build was queued before the official Android source review identified signed Noise frames. Use a candidate that includes the follow-up verification for signed frames and fresh sessions on replacement BLE links. [Navigation CI](https://github.com/raiden6767/PrivCord2/actions/runs/51915310987) · [Initial private inbox CI](https://github.com/raiden6767/PrivCord2/actions/runs/51916527644)
 
+- `12a83ddafeef9420569f3ecdb6c156d4d2031197` passed all eight CI jobs. Android test packaging, Linux desktop and server binaries for the same source feed the prerelease workflow for `test-12a83dd`. [CI](https://github.com/raiden6767/PrivCord2/actions/runs/51917127722) · [APK](https://github.com/raiden6767/PrivCord2/actions/runs/51945777479) · [Linux](https://github.com/raiden6767/PrivCord2/actions/runs/51945826526) · [Server](https://github.com/raiden6767/PrivCord2/actions/runs/51945777057) · [Publication](https://github.com/raiden6767/PrivCord2/actions/runs/51945923923)
+
 ## Cross-platform test release
 
 - Test tag `test-ac29157` points to the fully green Android and Windows source revision. The Windows x64 installer is available in its [CI artifact](https://github.com/raiden6767/PrivCord2/actions/runs/51881885987/artifacts/17887096104). Linux desktop and four server builds were dispatched for that tag. [Linux](https://github.com/raiden6767/PrivCord2/actions/runs/51912831184) · [Server](https://github.com/raiden6767/PrivCord2/actions/runs/51912833862)

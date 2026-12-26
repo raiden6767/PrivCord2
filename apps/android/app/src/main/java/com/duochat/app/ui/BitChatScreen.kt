@@ -1,0 +1,402 @@
+package com.duochat.app.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.Badge
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import com.duochat.app.ble.AndroidBleEnvironment
+import com.duochat.app.ble.BleAvailability
+import com.duochat.app.ble.BlePermissions
+import com.duochat.app.rustcore.BitChatKeyStore
+import com.duochat.app.rustcore.BitChatNearby
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+private const val HISTORY_LIMIT = 100
+
+private sealed interface NearbyThread {
+    data object Public : NearbyThread
+    data class Private(val address: String) : NearbyThread
+}
+
+private data class NearbyLine(
+    val id: String,
+    val address: String?,
+    val text: String,
+    val time: Long,
+    val own: Boolean = false,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun BitChatScreen(
+    allowed: () -> Boolean,
+    restriction: String?,
+    onOpenSettings: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateAsState()
+    val currentAllowed by rememberUpdatedState(allowed)
+    var join by remember { mutableStateOf(false) }
+    var room by remember { mutableStateOf<BitChatNearby?>(null) }
+    var publicMessages by remember { mutableStateOf(emptyList<NearbyLine>()) }
+    var privateMessages by remember { mutableStateOf(emptyList<NearbyLine>()) }
+    var onlinePeers by remember { mutableStateOf(emptySet<String>()) }
+    var unreadPeers by remember { mutableStateOf(emptySet<String>()) }
+    var peerNames by remember { mutableStateOf(emptyMap<String, String>()) }
+    var thread by remember { mutableStateOf<NearbyThread?>(null) }
+    var draft by remember(thread) { mutableStateOf("") }
+    var error by remember { mutableStateOf<String?>(null) }
+    val visible = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    val permitted = allowed()
+
+    fun openThread(next: NearbyThread?) {
+        error = null
+        thread = next
+        if (next is NearbyThread.Private) unreadPeers = unreadPeers - next.address
+    }
+
+    BackHandler(enabled = permitted && thread != null) { openThread(null) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (BlePermissions.granted(context) && currentAllowed()) join = true
+        else error = "Allow Nearby devices to discover BitChat peers."
+    }
+    LaunchedEffect(visible, permitted) {
+        if (!visible || !permitted) join = false
+    }
+    LaunchedEffect(join, visible, permitted) {
+        if (!join || !visible || !permitted) return@LaunchedEffect
+        var opened: BitChatNearby? = null
+        try {
+            // Retain ownership through cancellation so a session opened during screen exit always closes.
+            withContext(NonCancellable + Dispatchers.IO) {
+                val session = BitChatKeyStore.open(context.applicationContext, "PrivCord")
+                opened = BitChatNearby(context.applicationContext, session) {
+                    currentAllowed() && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                }
+            }
+            val nearby = checkNotNull(opened)
+            if (!currentAllowed() || !lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) return@LaunchedEffect
+            nearby.start()
+            room = nearby
+            while (true) {
+                val update = nearby.poll()
+                onlinePeers = update.peers.mapTo(mutableSetOf()) { it.address }
+                val visibleNames = update.peers.associate { peer ->
+                    val name = peer.nickname.filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() }
+                    peer.address to name.trim().ifBlank { peer.address }
+                }
+                val addresses = onlinePeers + privateMessages.mapNotNull { it.address }
+                peerNames = peerNames.filterKeys { it in addresses } + visibleNames
+                val (direct, public) = update.messages.partition { it.isPrivate }
+                if (public.isNotEmpty()) {
+                    publicMessages = (publicMessages + public.map {
+                        NearbyLine(it.id, it.sender, it.text, it.receivedAtMs.toLong())
+                    }).distinctBy { it.id }.takeLast(HISTORY_LIMIT)
+                }
+                if (direct.isNotEmpty()) {
+                    val openAddress = (thread as? NearbyThread.Private)?.address
+                    unreadPeers = unreadPeers + direct.filter { it.sender != openAddress }.map { it.sender }
+                    privateMessages = (privateMessages + direct.map {
+                        NearbyLine(it.id, it.sender, it.text, it.receivedAtMs.toLong())
+                    }).distinctBy { it.id }.takeLast(HISTORY_LIMIT)
+                    unreadPeers = unreadPeers.intersect(privateMessages.mapNotNull { it.address }.toSet())
+                }
+                if (update.privateWriteFailed) {
+                    error = "A private Bluetooth packet could not be sent. Check the connection and try again."
+                }
+                delay(200)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            error = "BitChat could not run. Check Bluetooth and try again."
+            join = false
+        } finally {
+            room = null
+            opened?.stop()
+            publicMessages = emptyList()
+            privateMessages = emptyList()
+            onlinePeers = emptySet()
+            peerNames = emptyMap()
+            unreadPeers = emptySet()
+            thread = null
+        }
+    }
+
+    val current = thread.takeIf { permitted && room != null }
+    val peer = (current as? NearbyThread.Private)?.address
+    val online = if (peer != null) peer in onlinePeers else onlinePeers.isNotEmpty()
+    val title = when (current) {
+        null -> "Nearby BitChat"
+        NearbyThread.Public -> "Public room"
+        is NearbyThread.Private -> peerNames[current.address] ?: current.address
+    }
+    val subtitle = when (current) {
+        null -> null
+        NearbyThread.Public -> "Public · Bluetooth"
+        is NearbyThread.Private -> if (online) "Private · Bluetooth" else "Private · Peer offline"
+    }
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+                navigationIcon = {
+                    IconButton(onClick = { if (current == null) onBack() else openThread(null) }) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                title = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (current != null) InitialsAvatar(title, 40, online = online, group = peer == null)
+                        Column {
+                            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            subtitle?.let {
+                                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                },
+            )
+        },
+    ) { padding ->
+        val body = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()
+        when {
+            room == null || !permitted -> Column(
+                body.padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(restriction ?: "Find people using BitChat nearby. Keep this screen open to stay connected.")
+                if (join && permitted) Text("Starting Bluetooth…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (restriction != null) {
+                    Button(onClick = onOpenSettings) { Text("Open settings") }
+                } else {
+                    Button(enabled = !join && visible && permitted, onClick = {
+                        error = null
+                        when (AndroidBleEnvironment(context).availability()) {
+                            BleAvailability.NEEDS_PERMISSION -> permission.launch(BlePermissions.required())
+                            BleAvailability.ADAPTER_OFF -> error = "Turn on Bluetooth to find nearby peers."
+                            BleAvailability.UNSUPPORTED -> error = "This device does not support Bluetooth LE."
+                            BleAvailability.READY -> join = true
+                        }
+                    }) { Text("Join nearby room") }
+                }
+            }
+            current == null -> {
+                val addresses = (onlinePeers + privateMessages.mapNotNull { it.address }).sortedWith(
+                    compareBy<String> { it !in onlinePeers }.thenBy { peerNames[it] ?: it }.thenBy { it },
+                )
+                LazyColumn(body) {
+                    item {
+                        NearbyRow("Public room", "Anyone nearby can read this room", onlinePeers.isNotEmpty(), group = true) {
+                            openThread(NearbyThread.Public)
+                        }
+                        HorizontalDivider()
+                        Text(
+                            "Private messages", style = MaterialTheme.typography.titleSmall,
+                            modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 6.dp),
+                        )
+                        if (addresses.isEmpty()) {
+                            Text(
+                                "Looking for nearby BitChat peers…",
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        error?.let { Text(it, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error) }
+                    }
+                    items(addresses, key = { it }) { address ->
+                        val nearby = address in onlinePeers
+                        val detail = if (nearby) address else "$address · Offline"
+                        NearbyRow(peerNames[address] ?: "BitChat peer", detail, nearby, unread = address in unreadPeers) {
+                            openThread(NearbyThread.Private(address))
+                        }
+                    }
+                }
+            }
+            else -> {
+                val messages = if (peer == null) publicMessages else privateMessages.filter { it.address == peer }
+                val limit = if (peer == null) 99 else 80
+                Column(body) {
+                    Text(
+                        if (peer == null) "Anyone nearby can read messages here." else "Peer ID  $peer",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    )
+                    LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(messages.asReversed(), key = { it.id }) { line ->
+                            NearbyBubble(line, if (peer == null) line.address?.let { peerNames[it] ?: it } else null)
+                        }
+                    }
+                    error?.let {
+                        Text(
+                            it, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        DuoTextField(
+                            value = draft,
+                            onValueChange = {
+                                if (it.encodeToByteArray().size <= limit) {
+                                    draft = it
+                                    error = null
+                                } else {
+                                    error = "This message is limited to $limit bytes."
+                                }
+                            },
+                            label = { Text(if (peer == null) "Public message" else "Private message") },
+                            modifier = Modifier.weight(1f),
+                            maxLines = 3,
+                        )
+                        RoundAction(
+                            enabled = online && draft.isNotBlank(),
+                            description = if (peer == null) "Send publicly" else "Send privately",
+                            onClick = {
+                                val text = draft
+                                val accepted = runCatching {
+                                    if (peer == null) room?.sendPublic(text) == true else room?.sendPrivate(peer, text) == true
+                                }.getOrDefault(false)
+                                if (accepted) {
+                                    val line = NearbyLine(UUID.randomUUID().toString(), peer, text, System.currentTimeMillis(), own = true)
+                                    if (peer == null) publicMessages = (publicMessages + line).takeLast(HISTORY_LIMIT)
+                                    else privateMessages = (privateMessages + line).takeLast(HISTORY_LIMIT)
+                                    draft = ""
+                                    error = null
+                                } else {
+                                    error = "The message could not be queued. Check the Bluetooth connection."
+                                }
+                            },
+                        ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NearbyRow(
+    title: String,
+    detail: String,
+    online: Boolean,
+    group: Boolean = false,
+    unread: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 20.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        InitialsAvatar(title, 54, online = online, group = group)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (unread) {
+            Badge(
+                containerColor = MaterialTheme.colorScheme.tertiary,
+                modifier = Modifier.semantics { contentDescription = "Unread private messages" },
+            )
+        }
+    }
+}
+
+@Composable
+private fun NearbyBubble(line: NearbyLine, sender: String?) {
+    val ink = if (line.own) LocalOnOwnFill.current else MaterialTheme.colorScheme.onSurface
+    val fill = if (line.own) LocalOwnFill.current else MaterialTheme.colorScheme.surfaceContainerHigh
+    val tail = 6.dp
+    val corner = 20.dp
+    Box(
+        Modifier.fillMaxWidth().padding(start = if (line.own) 48.dp else 0.dp, end = if (line.own) 0.dp else 48.dp),
+        contentAlignment = if (line.own) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Surface(
+            color = fill,
+            contentColor = ink,
+            shape = RoundedCornerShape(
+                topStart = corner, topEnd = corner,
+                bottomStart = if (line.own) corner else tail,
+                bottomEnd = if (line.own) tail else corner,
+            ),
+        ) {
+            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
+                if (!line.own && sender != null) {
+                    Text(sender, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                Text(line.text, style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (line.own) "${formatTime(line.time)} · Queued" else formatTime(line.time),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ink.copy(alpha = 0.8f),
+                    modifier = Modifier.align(Alignment.End),
+                )
+            }
+        }
+    }
+}

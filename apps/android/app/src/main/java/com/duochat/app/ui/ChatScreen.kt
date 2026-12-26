@@ -1936,7 +1936,7 @@ private fun Composer(
 
 /** The round primary button at the end of the composer (send, record). */
 @Composable
-private fun RoundAction(onClick: () -> Unit, enabled: Boolean, description: String, content: @Composable () -> Unit) {
+internal fun RoundAction(onClick: () -> Unit, enabled: Boolean, description: String, content: @Composable () -> Unit) {
     val container by androidx.compose.animation.animateColorAsState(
         if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant, label = "action",
     )
