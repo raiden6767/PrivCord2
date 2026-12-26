@@ -1,0 +1,318 @@
+//! BitChat Noise XX handshakes and encrypted transport bound to signed peer announcements.
+
+use std::{
+    collections::BTreeSet,
+    time::{Duration, Instant},
+};
+
+use super::{take, PublicPeer, MAX_PAYLOAD};
+use snow::{Builder, HandshakeState, StatelessTransportState};
+
+const PROTOCOL: &str = "Noise_XX_25519_ChaChaPoly_SHA256";
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+const SESSION_LIFETIME: Duration = Duration::from_secs(60 * 60);
+const MESSAGE_LIMIT: u32 = 10_000;
+const REPLAY_WINDOW: u32 = 1_024;
+const NONCE_BYTES: usize = 4;
+const TAG_BYTES: usize = 16;
+const MAX_PRIVATE_PLAINTEXT: usize = MAX_PAYLOAD - NONCE_BYTES - TAG_BYTES;
+
+/// A pending handshake. The expected static key comes from a verified BitChat announcement.
+pub struct PrivateHandshake {
+    state: HandshakeState,
+    expected_key: [u8; 32],
+    deadline: Instant,
+}
+
+impl std::fmt::Debug for PrivateHandshake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateHandshake").finish_non_exhaustive()
+    }
+}
+
+impl PrivateHandshake {
+    fn new(local_secret: &[u8; 32], expected: &PublicPeer, initiator: bool) -> Option<Self> {
+        if local_secret == &[0; 32] || expected.noise_key == [0; 32] {
+            return None;
+        }
+        let builder = Builder::new(PROTOCOL.parse().ok()?)
+            .local_private_key(local_secret)
+            .ok()?;
+        let state = if initiator {
+            builder.build_initiator().ok()?
+        } else {
+            builder.build_responder().ok()?
+        };
+        Some(Self {
+            state,
+            expected_key: expected.noise_key,
+            deadline: Instant::now() + HANDSHAKE_TIMEOUT,
+        })
+    }
+
+    /// Emits the first XX packet containing the ephemeral public key.
+    pub fn initiate(local_secret: &[u8; 32], expected: &PublicPeer) -> Option<(Self, Vec<u8>)> {
+        let mut handshake = Self::new(local_secret, expected, true)?;
+        let first = handshake.write(32)?;
+        Some((handshake, first))
+    }
+
+    /// Accepts the first packet and emits the responder's handshake packet.
+    pub fn respond(
+        local_secret: &[u8; 32],
+        expected: &PublicPeer,
+        first: &[u8],
+    ) -> Option<(Self, Vec<u8>)> {
+        let mut handshake = Self::new(local_secret, expected, false)?;
+        handshake.read(first, 32)?;
+        let second = handshake.write(96)?;
+        Some((handshake, second))
+    }
+
+    /// Authenticates the peer and yields transport keys. The initiator returns
+    /// a final handshake packet that must be sent before transport data.
+    pub fn finish(mut self, incoming: &[u8]) -> Option<(PrivateTransport, Option<Vec<u8>>)> {
+        let initiator = self.state.is_initiator();
+        self.read(incoming, if initiator { 96 } else { 64 })?;
+        if self.state.get_remote_static()? != self.expected_key {
+            return None;
+        }
+        let reply = if initiator {
+            Some(self.write(64)?)
+        } else {
+            None
+        };
+        let cipher = self.state.into_stateless_transport_mode().ok()?;
+        Some((
+            PrivateTransport {
+                cipher,
+                deadline: Instant::now() + SESSION_LIFETIME,
+                send_nonce: 0,
+                received: BTreeSet::new(),
+            },
+            reply,
+        ))
+    }
+
+    fn read(&mut self, incoming: &[u8], expected_size: usize) -> Option<()> {
+        if incoming.len() != expected_size || Instant::now() >= self.deadline {
+            return None;
+        }
+        (self.state.read_message(incoming, &mut []).ok()? == 0).then_some(())
+    }
+
+    fn write(&mut self, size: usize) -> Option<Vec<u8>> {
+        let mut packet = vec![0; size];
+        (self.state.write_message(&[], &mut packet).ok()? == size).then_some(packet)
+    }
+}
+
+/// Private message fields inside an authenticated BitChat transport packet.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PrivateText {
+    pub message_id: String,
+    pub text: String,
+}
+
+impl std::fmt::Debug for PrivateText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateText").finish_non_exhaustive()
+    }
+}
+
+const PRIVATE_TEXT: u8 = 1;
+
+impl PrivateText {
+    fn encode(&self) -> Option<Vec<u8>> {
+        if self.message_id.is_empty() || self.text.is_empty() {
+            return None;
+        }
+        let mut bytes = vec![PRIVATE_TEXT];
+        for (tag, field) in [(0, &self.message_id), (1, &self.text)] {
+            bytes.extend([tag, u8::try_from(field.len()).ok()?]);
+            bytes.extend(field.as_bytes());
+        }
+        Some(bytes)
+    }
+
+    fn decode(mut bytes: &[u8]) -> Option<Self> {
+        if take(&mut bytes)? != &[PRIVATE_TEXT] {
+            return None;
+        }
+        let (mut message_id, mut text) = (None, None);
+        while !bytes.is_empty() {
+            let &[tag, length] = take(&mut bytes)?;
+            let (field, rest) = bytes.split_at_checked(usize::from(length))?;
+            let target = match tag {
+                0 if message_id.is_none() => &mut message_id,
+                1 if text.is_none() => &mut text,
+                _ => return None,
+            };
+            if field.is_empty() {
+                return None;
+            }
+            *target = Some(std::str::from_utf8(field).ok()?.to_owned());
+            bytes = rest;
+        }
+        Some(Self {
+            message_id: message_id?,
+            text: text?,
+        })
+    }
+}
+
+/// A peer-authenticated Noise session with bounded, out-of-order receive.
+pub struct PrivateTransport {
+    cipher: StatelessTransportState,
+    deadline: Instant,
+    send_nonce: u32,
+    received: BTreeSet<u32>,
+}
+
+impl std::fmt::Debug for PrivateTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrivateTransport").finish_non_exhaustive()
+    }
+}
+
+impl PrivateTransport {
+    pub fn seal_text(&mut self, text: &PrivateText) -> Option<Vec<u8>> {
+        self.seal(&text.encode()?)
+    }
+
+    pub fn open_text(&mut self, packet: &[u8]) -> Option<PrivateText> {
+        PrivateText::decode(&self.open(packet)?)
+    }
+
+    // The wire value carries a 32-bit big-endian nonce and the authenticated
+    // Noise transport ciphertext.
+    fn seal(&mut self, plaintext: &[u8]) -> Option<Vec<u8>> {
+        if plaintext.is_empty()
+            || plaintext.len() > MAX_PRIVATE_PLAINTEXT
+            || self.send_nonce >= MESSAGE_LIMIT
+            || Instant::now() >= self.deadline
+        {
+            return None;
+        }
+        let nonce = self.send_nonce;
+        let mut packet = Vec::from(nonce.to_be_bytes());
+        packet.resize(NONCE_BYTES + plaintext.len() + TAG_BYTES, 0);
+        let ciphertext = packet.get_mut(NONCE_BYTES..)?;
+        let length = self
+            .cipher
+            .write_message(u64::from(nonce), plaintext, ciphertext)
+            .ok()?;
+        if length != ciphertext.len() {
+            return None;
+        }
+        self.send_nonce += 1;
+        Some(packet)
+    }
+
+    fn open(&mut self, mut packet: &[u8]) -> Option<Vec<u8>> {
+        if !(NONCE_BYTES + TAG_BYTES + 1..=MAX_PAYLOAD).contains(&packet.len())
+            || Instant::now() >= self.deadline
+        {
+            return None;
+        }
+        let nonce = u32::from_be_bytes(*take(&mut packet)?);
+        if nonce >= MESSAGE_LIMIT
+            || self.received.contains(&nonce)
+            || self
+                .received
+                .last()
+                .is_some_and(|high| nonce + REPLAY_WINDOW <= *high)
+        {
+            return None;
+        }
+        let mut plaintext = vec![0; packet.len() - TAG_BYTES];
+        let length = self
+            .cipher
+            .read_message(u64::from(nonce), packet, &mut plaintext)
+            .ok()?;
+        if length != plaintext.len() {
+            return None;
+        }
+        self.received.insert(nonce);
+        let floor = self.received.last()?.saturating_sub(REPLAY_WINDOW - 1);
+        while self.received.first().is_some_and(|old| *old < floor) {
+            self.received.pop_first();
+        }
+        Some(plaintext)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::bitchat::{verify_announcement, PublicSender};
+
+    const NOW: u64 = 1_830_000_000_000;
+    const ALICE: [u8; 32] = [1; 32];
+    const BOB: [u8; 32] = [2; 32];
+    const OTHER: [u8; 32] = [3; 32];
+
+    fn peer(key: &[u8; 32]) -> PublicPeer {
+        let sender = PublicSender::from_secrets("Peer".into(), key, &[11; 32]).unwrap();
+        verify_announcement(&sender.announce(NOW).unwrap(), NOW).unwrap()
+    }
+
+    fn sessions() -> (PrivateTransport, PrivateTransport) {
+        let (a, first) = PrivateHandshake::initiate(&ALICE, &peer(&BOB)).unwrap();
+        let (b, second) = PrivateHandshake::respond(&BOB, &peer(&ALICE), &first).unwrap();
+        let (a, third) = a.finish(&second).unwrap();
+        let (b, reply) = b.finish(&third.unwrap()).unwrap();
+        assert!(reply.is_none());
+        (a, b)
+    }
+
+    #[test]
+    fn private_transport_is_bidirectional_and_only_accepts_authenticated_unused_nonces() {
+        let (mut a, mut b) = sessions();
+        let first = a.seal(b"first").unwrap();
+        let second = a.seal(b"second").unwrap();
+        assert_eq!(&first[..4], &[0, 0, 0, 0]);
+        assert_eq!(&second[..4], &[0, 0, 0, 1]);
+        let mut changed = second.clone();
+        changed[4] ^= 1;
+        assert!(b.open(&changed).is_none());
+        assert_eq!(b.open(&second).unwrap(), b"second");
+        assert_eq!(b.open(&first).unwrap(), b"first");
+        assert!(b.open(&first).is_none());
+        assert_eq!(a.open(&b.seal(b"reply").unwrap()).unwrap(), b"reply");
+        let oldest = a.seal(b"old").unwrap();
+        for _ in 0..REPLAY_WINDOW {
+            let newest = a.seal(b"new").unwrap();
+            assert_eq!(b.open(&newest).unwrap(), b"new");
+        }
+        assert!(b.open(&oldest).is_none());
+    }
+
+    #[test]
+    fn private_text_uses_the_bit_chat_tlv_inside_the_authenticated_transport() {
+        let message = PrivateText {
+            message_id: "a1".into(),
+            text: "hello".into(),
+        };
+        assert_eq!(message.encode().unwrap(), b"\x01\x00\x02a1\x01\x05hello");
+        let (mut a, mut b) = sessions();
+        let wire = a.seal_text(&message).unwrap();
+        assert_eq!(b.open_text(&wire), Some(message));
+        assert!(b.open_text(&wire).is_none());
+        let duplicate = a.seal(b"\x01\x00\x01x\x00\x01y\x01\x01z").unwrap();
+        assert!(b.open_text(&duplicate).is_none());
+    }
+
+    #[test]
+    fn private_handshake_rejects_a_static_key_other_than_the_announced_key() {
+        let (a, first) = PrivateHandshake::initiate(&ALICE, &peer(&BOB)).unwrap();
+        let (_, other) = PrivateHandshake::respond(&OTHER, &peer(&ALICE), &first).unwrap();
+        assert!(a.finish(&other).is_none());
+
+        let (a, first) = PrivateHandshake::initiate(&ALICE, &peer(&BOB)).unwrap();
+        let (b, second) = PrivateHandshake::respond(&BOB, &peer(&OTHER), &first).unwrap();
+        let (_, third) = a.finish(&second).unwrap();
+        assert!(b.finish(&third.unwrap()).is_none());
+    }
+}
