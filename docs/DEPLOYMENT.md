@@ -173,3 +173,7 @@ The development sandbox could not test these; do them before you call a build pr
 ## 7. What is *not* provided
 
 The project currently publishes Android, Windows, and Linux apps. Local erasure affects the device where you run it.
+
+## Cross-platform test prereleases
+
+Use the **Publish test prerelease** workflow to assemble packages from a single verified source commit. Create a lightweight tag named `test-<commit prefix>` at that commit. Supply successful run IDs for CI, Android Test builds, Linux desktop, and Server binaries. Run Linux desktop against the test tag and leave server publishing disabled. The prerelease workflow checks the source commit and upstream checksums, creates a combined `SHA256SUMS`, and records `SOURCE_COMMIT` with the APKs, Windows installer, Linux packages, and server binaries. Android packaging signs with the test certificate when release credentials are unavailable. Windows test installers are unsigned.

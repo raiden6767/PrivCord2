@@ -1,0 +1,103 @@
+name: Publish test prerelease
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing test tag, such as test-ac29157
+        required: true
+        type: string
+      ci_run:
+        description: Successful main CI run with the Windows installer
+        required: true
+        type: string
+      android_run:
+        description: Successful Android Test builds run
+        required: true
+        type: string
+      linux_run:
+        description: Successful Linux desktop run
+        required: true
+        type: string
+      server_run:
+        description: Successful Server binaries run
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: test-prerelease-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Collect and verify packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          CI_RUN: ${{ inputs.ci_run }}
+          ANDROID_RUN: ${{ inputs.android_run }}
+          LINUX_RUN: ${{ inputs.linux_run }}
+          SERVER_RUN: ${{ inputs.server_run }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^test-[0-9a-f]{7,40}$ ]]
+          source="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq 'select(.object.type == "commit") | .object.sha')"
+          [[ "$source" =~ ^[0-9a-f]{40}$ && "$source" == "${TAG#test-}"* ]]
+
+          verify_run() {
+            local run_id="$1" workflow="$2"
+            [[ "$run_id" =~ ^[0-9]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" |
+              jq -e --arg sha "$source" --arg path ".github/workflows/$workflow"                 '.head_sha == $sha and .conclusion == "success" and .path == $path' >/dev/null
+          }
+          verify_run "$CI_RUN" ci.yml
+          verify_run "$ANDROID_RUN" test-builds.yml
+          verify_run "$LINUX_RUN" linux-build.yml
+          verify_run "$SERVER_RUN" server-release.yml
+
+          gh run download "$CI_RUN" --repo "$GITHUB_REPOSITORY" --name duochat-windows-unsigned --dir windows
+          gh run download "$ANDROID_RUN" --repo "$GITHUB_REPOSITORY" --name duochat-android --dir android
+          gh run download "$LINUX_RUN" --repo "$GITHUB_REPOSITORY" --name privcord-linux-x86_64 --dir linux
+          gh run download "$SERVER_RUN" --repo "$GITHUB_REPOSITORY" --pattern 'privcord-server-*' --dir server
+
+          test "$(cat android/SOURCE_COMMIT)" = "$source"
+          (cd android && sha256sum --check SHA256SUMS)
+          (cd linux && sha256sum --check SHA256SUMS)
+          mkdir release
+          cp android/app-arm64-v8a-release.apk release/PrivCord2-Android-arm64-v8a.apk
+          cp android/app-armeabi-v7a-release.apk release/PrivCord2-Android-armeabi-v7a.apk
+          cp windows/*-setup.exe release/PrivCord2-Windows-x64-unsigned.exe
+          cp linux/PrivCord-amd64.deb linux/PrivCord-x86_64.rpm linux/PrivCord-x86_64.pkg.tar.zst release/
+          for platform in linux-x86_64 linux-aarch64 macos-arm64 windows-x86_64; do
+            folder="server/privcord-server-$platform"
+            binary="privcord-server-$platform"
+            if [[ "$platform" == windows-x86_64 ]]; then binary="$binary.exe"; fi
+            (cd "$folder" && sha256sum --check "SHA256-$platform.txt")
+            cp "$folder/$binary" release/
+          done
+          (cd release && sha256sum -- * > ../SHA256SUMS && mv ../SHA256SUMS . && sha256sum --check SHA256SUMS)
+          printf '%s\n' "$source" > release/SOURCE_COMMIT
+          cat > release-notes.md <<NOTES
+          Test packages from $source.
+
+          - Android APKs for ARM64 and ARMv7 use the repository test certificate.
+          - The Windows x64 installer is unsigned. Linux desktop packages are provided for Debian/Ubuntu, RPM-based distributions, and Arch.
+          - Self-hosting server binaries are provided for Linux x86-64 and ARM64, macOS ARM64, and Windows x64.
+          - The experimental Android room is under **Public channels → Nearby BitChat**. Official-client testing on physical phones is still pending.
+
+          [Source CI](https://github.com/$GITHUB_REPOSITORY/actions/runs/$CI_RUN) · [Android](https://github.com/$GITHUB_REPOSITORY/actions/runs/$ANDROID_RUN) · [Linux](https://github.com/$GITHUB_REPOSITORY/actions/runs/$LINUX_RUN) · [Server](https://github.com/$GITHUB_REPOSITORY/actions/runs/$SERVER_RUN)
+          NOTES
+
+      - name: Publish the test prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          gh release create "$TAG" release/* --repo "$GITHUB_REPOSITORY" --verify-tag             --title "PrivCord2 test build ${TAG#test-}" --prerelease --latest=false --notes-file release-notes.md

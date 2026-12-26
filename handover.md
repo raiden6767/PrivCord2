@@ -32,12 +32,19 @@
 - ARMv7 SHA-256 `fdb98136ecdb2ee35b8953220e4d1f05c3e48c54177096279e1ef24cc289f26a`.
 - At release acceptance, run the [Android-only workflow](https://github.com/raiden6767/PrivCord2/actions/workflows/test-builds.yml) from the verified `main` commit with `android_only=true` and `publish=false`. Confirm the run head, verify the signatures and manifest, and deliver the APK and its checksum.
 
+## Cross-platform test release
+
+- Test tag `test-ac29157` points to the fully green Android and Windows source revision. The Windows x64 installer is available in its [CI artifact](https://github.com/raiden6767/PrivCord2/actions/runs/51881885987/artifacts/17887096104). Linux desktop and four server builds were dispatched for that tag. [Linux](https://github.com/raiden6767/PrivCord2/actions/runs/51912831184) · [Server](https://github.com/raiden6767/PrivCord2/actions/runs/51912833862)
+- The workspace credential returned HTTP 401 at the GitHub release asset upload endpoint, and the failed create left no visible release. The repository-scoped **Publish test prerelease** workflow can publish the tagged bundles after the build runs are successful. Use CI `51881885987`, Android `51881892176`, Linux `51912831184`, and server `51912833862`.
+
 ## Remaining implementation and acceptance
 
 1. Verify the experimental Android BitChat GATT room on hardware. Open **Public channels → Nearby BitChat**, join with Bluetooth enabled, and follow the official-client test directions in [INTEROPERABILITY.md](docs/INTEROPERABILITY.md). The host sends whole GATT values and supplies a fresh stream ID on each connection. Android already has a separate native mesh radio in `AndroidMeshRadio.kt`. The official Android release uses a single write-and-notify characteristic and optional peer ID in scan response service data. Apple v2.2.3 assembles raw packet streams across BLE notifications. Verify both this stream and type 0x20 fragmented packets. Keep native mesh framing separate. Verify public traffic with official clients before enabling it broadly. Then finish private sessions, bounded mesh and external Nostr interoperability. See [INTEROPERABILITY.md](docs/INTEROPERABILITY.md).
 2. Implement profile-scoped state and credentials on Android and desktop. Recheck the signed network ID and pinned relay key before presenting membership credentials. Restrict routes to the active profile and keep public and private outboxes separate. Android's engine startup currently uses the `main` Keystore slot and `privcord.db`. Desktop's `engine_host.rs` selects `engine.db` and the credential-store entries.
 3. Measure concurrent staged transfers and cleanup on physical hardware. Expiry and file stop currently describe the local outbox. Linked devices share recipient receipts and have their own outbound state.
 4. Collect packet captures across restrictive mode transitions, physical-device and official-client results, independent-provider failover measurements, and an independent security review. Record the build and environment for each result. The Cloud checkout has no physical phones, Android SDK, or Windows installation. The emulator and Windows package checks run in GitHub Actions.
+
+5. After the Master PRD interoperability work, integrate Matrix with an established SDK and test message exchange with an official client and an authorized homeserver. Keep Matrix identities and connectivity separate from PrivCord private profiles. Scope further app integrations with the user.
 
 ## Local verification
 
